@@ -4,6 +4,7 @@ import { query, tx } from '../db.js';
 import { getInviteCode, regenerateInviteCode, requireAdmin } from '../auth.js';
 import { HttpError, logActivity, notFound, parse } from '../util.js';
 import { moveEntry } from './pipelines.js';
+import { resolvePerson } from './people.js';
 
 export const router = Router();
 
@@ -138,17 +139,18 @@ router.delete('/calls/:id', async (req, res) => {
 
 router.get('/contacts/:id/notes', async (req, res) => {
   const { rows } = await query(
-    `SELECT n.*, u.name AS user_name, u.color AS user_color FROM notes n LEFT JOIN users u ON u.id = n.user_id
+    `SELECT n.*, u.name AS user_name, u.color AS user_color, m.title AS meeting_title, m.starts_at AS meeting_starts_at
+     FROM notes n LEFT JOIN users u ON u.id = n.user_id LEFT JOIN meetings m ON m.id = n.meeting_id
      WHERE n.contact_id = $1 ORDER BY n.pinned DESC, n.created_at DESC`,
     [req.params.id],
   );
   res.json({ notes: rows });
 });
 
-export async function addNote(db, contactId, { body, callId, pinned }, userId) {
+export async function addNote(db, contactId, { body, callId, pinned, meetingId, source }, userId) {
   const { rows } = await db.query(
-    'INSERT INTO notes (contact_id, call_id, user_id, body, pinned) VALUES ($1, $2, $3, $4, $5) RETURNING *',
-    [contactId, callId ?? null, userId, body, pinned ?? false],
+    'INSERT INTO notes (contact_id, call_id, user_id, body, pinned, meeting_id, source) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *',
+    [contactId, callId ?? null, userId, body, pinned ?? false, meetingId ?? null, source ?? null],
   );
   await db.query('UPDATE contacts SET updated_at = now() WHERE id = $1', [contactId]);
   return rows[0];
@@ -197,6 +199,8 @@ router.delete('/notes/:id', async (req, res) => {
 const taskSchema = z.object({
   title: z.string().trim().min(1).max(500),
   contactId: z.string().uuid().nullable().optional(),
+  personId: z.string().uuid().nullable().optional(),
+  newPerson: z.object({ name: z.string().trim().max(200).nullable().optional(), role: z.string().trim().max(200).nullable().optional() }).nullable().optional(),
   dueAt: dt.nullable().optional(),
   assigneeId: z.string().uuid().nullable().optional(),
   done: z.boolean().optional(),
@@ -216,27 +220,41 @@ router.get('/tasks', async (req, res) => {
     params.push(req.query.contactId);
     where.push(`t.contact_id = $${params.length}`);
   }
+  if (req.query.dueBefore && !Number.isNaN(Date.parse(req.query.dueBefore))) {
+    params.push(new Date(req.query.dueBefore).toISOString());
+    where.push(`t.due_at < $${params.length}`);
+  }
   const { rows } = await query(
-    `SELECT t.*, c.name AS contact_name, u.name AS assignee_name, u.color AS assignee_color
-     FROM tasks t LEFT JOIN contacts c ON c.id = t.contact_id LEFT JOIN users u ON u.id = t.assignee_id
-     ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+    `${TASK_SELECT} ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
      ORDER BY t.done, t.due_at NULLS LAST, t.created_at DESC LIMIT 500`,
     params,
   );
   res.json({ tasks: rows });
 });
 
-router.post('/tasks', async (req, res) => {
-  const body = parse(taskSchema, req.body);
-  const { rows } = await query(
-    `INSERT INTO tasks (contact_id, title, due_at, assignee_id, created_by) VALUES ($1, $2, $3, $4, $5) RETURNING *`,
-    [body.contactId ?? null, body.title, body.dueAt ?? null, body.assigneeId === undefined ? req.user.id : body.assigneeId, req.user.id],
-  );
-  res.status(201).json({ task: rows[0] });
-});
+export const TASK_SELECT = `SELECT t.*, c.name AS contact_name, u.name AS assignee_name, u.color AS assignee_color,
+  p.name AS person_name, p.role AS person_role
+  FROM tasks t LEFT JOIN contacts c ON c.id = t.contact_id LEFT JOIN users u ON u.id = t.assignee_id
+  LEFT JOIN people p ON p.id = t.person_id`;
 
-router.patch('/tasks/:id', async (req, res) => {
-  const body = parse(taskSchema.partial(), req.body);
+// Create a to-do. It can tag a company and a person at that company (an existing person, or a new
+// one by name and/or role). Shared by the REST route and the MCP server.
+export async function createTask(db, input, userId) {
+  const body = parse(taskSchema, input);
+  const { personId, contactId } = await resolvePerson(db, body.contactId ?? null, body, userId);
+  const { rows } = await db.query(
+    `INSERT INTO tasks (contact_id, person_id, title, due_at, assignee_id, done, done_at, created_by)
+     VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 THEN now() END, $7) RETURNING id`,
+    [contactId, personId, body.title, body.dueAt ?? null, body.assigneeId === undefined ? userId : body.assigneeId, body.done ?? false, userId],
+  );
+  const { rows: full } = await db.query(`${TASK_SELECT} WHERE t.id = $1`, [rows[0].id]);
+  return full[0];
+}
+
+export async function updateTask(db, id, input, userId) {
+  const body = parse(taskSchema.partial(), input);
+  const { rows: cur } = await db.query('SELECT * FROM tasks WHERE id = $1', [id]);
+  if (!cur[0]) throw notFound('Task');
   const sets = [];
   const params = [];
   const set = (col, v) => {
@@ -246,16 +264,34 @@ router.patch('/tasks/:id', async (req, res) => {
   if (body.title !== undefined) set('title', body.title);
   if (body.dueAt !== undefined) set('due_at', body.dueAt);
   if (body.assigneeId !== undefined) set('assignee_id', body.assigneeId);
-  if (body.contactId !== undefined) set('contact_id', body.contactId);
+  if (body.contactId !== undefined || body.personId !== undefined || body.newPerson) {
+    const contactId = body.contactId !== undefined ? body.contactId : cur[0].contact_id;
+    // A new company drops the old person unless a person is given too.
+    const companyChanged = body.contactId !== undefined && body.contactId !== cur[0].contact_id;
+    const personId = body.personId !== undefined ? body.personId : companyChanged ? null : cur[0].person_id;
+    const r = await resolvePerson(db, contactId, { personId, newPerson: body.newPerson }, userId);
+    set('contact_id', r.contactId);
+    set('person_id', r.personId);
+  }
   if (body.done !== undefined) {
     set('done', body.done);
     sets.push(body.done ? 'done_at = now()' : 'done_at = NULL');
   }
   if (!sets.length) throw new HttpError(400, 'Nothing to update');
-  params.push(req.params.id);
-  const { rows } = await query(`UPDATE tasks SET ${sets.join(', ')} WHERE id = $${params.length} RETURNING *`, params);
-  if (!rows[0]) throw notFound('Task');
-  res.json({ task: rows[0] });
+  params.push(id);
+  await db.query(`UPDATE tasks SET ${sets.join(', ')} WHERE id = $${params.length}`, params);
+  const { rows } = await db.query(`${TASK_SELECT} WHERE t.id = $1`, [id]);
+  return rows[0];
+}
+
+router.post('/tasks', async (req, res) => {
+  const task = await tx((db) => createTask(db, req.body, req.user.id));
+  res.status(201).json({ task });
+});
+
+router.patch('/tasks/:id', async (req, res) => {
+  const task = await tx((db) => updateTask(db, req.params.id, req.body, req.user.id));
+  res.json({ task });
 });
 
 router.delete('/tasks/:id', async (req, res) => {
