@@ -53,6 +53,8 @@ export function NoteCard({ note }: { note: Note }) {
         <Avatar user={note.user_name ? { name: note.user_name, color: note.user_color || '#999' } : null} size={18} />
         <span className="font-medium text-gray-700">{note.user_name || (note.body.startsWith('Website message') ? 'Website' : 'Someone')}</span>
         <span title={fmtDateTime(note.created_at)}>{timeAgo(note.created_at)}</span>
+        {note.meeting_title && <span className="truncate rounded bg-indigo-50 px-1.5 text-indigo-700" title={note.meeting_starts_at ? fmtDateTime(note.meeting_starts_at) : undefined}>{note.meeting_title}</span>}
+        {note.source && <span className="rounded bg-gray-100 px-1.5 text-gray-600">{note.source}</span>}
         {note.pinned && <Pin className="size-3 text-amber-500" />}
         <div className="ml-auto flex gap-0.5 opacity-0 transition group-hover:opacity-100">
           <button className="rounded px-1.5 py-0.5 hover:bg-gray-100" onClick={() => update.mutate({ pinned: !note.pinned })}>{note.pinned ? 'Unpin' : 'Pin'}</button>

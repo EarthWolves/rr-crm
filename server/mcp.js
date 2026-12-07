@@ -10,7 +10,9 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 import { query, tx } from './db.js';
 import { HttpError, broadcast, notFound, parse } from './util.js';
-import { OUTCOMES, addNote, logCall } from './routes/activity.js';
+import { OUTCOMES, addNote, createTask, logCall, updateTask } from './routes/activity.js';
+import { PERSON_SELECT, findOrCreatePerson, search } from './routes/people.js';
+import { MEETING_STATUSES, addMeetingNote, bookMeeting, getMeeting, listMeetings, updateMeeting } from './routes/meetings.js';
 import { addEntries, moveEntry } from './routes/pipelines.js';
 import { contactSchema, createContact, normPhone, normSite, updateContact } from './routes/contacts.js';
 import { TRADE_NAMES } from './trades.js';
@@ -121,6 +123,13 @@ export function buildServer(user) {
   const server = new McpServer({ name: 'rr-crm', version: '1.0.0' });
   const changed = () => broadcast({ path: '/mcp', method: 'POST', by: 'mcp' });
 
+  const findUser = async (db, who) => {
+    if (!who || who === 'me') return user;
+    const { rows } = await db.query('SELECT id, name, email FROM users ORDER BY created_at');
+    const w = String(who).trim().toLowerCase();
+    const byEmail = rows.find((u) => u.email.toLowerCase() === w);
+    return byEmail || pick(rows, who, 'CRM user');
+  };
   const tool = (name, description, inputSchema, run, { write = false } = {}) => {
     server.registerTool(name, { description, inputSchema, annotations: { readOnlyHint: !write, destructiveHint: false } }, async (args) => {
       try {
@@ -159,20 +168,29 @@ export function buildServer(user) {
 
   tool(
     'get_lead',
-    'Everything about one lead: contact details, current columns, recent calls, notes and open tasks.',
+    'Everything about one lead: contact details, current columns, saved people, meetings, recent calls, notes and open to-dos.',
     { lead_id: leadId },
     async (db, { lead_id }) => {
       await assertLead(db, lead_id);
-      const [lead, calls, notes, tasks, extra] = await Promise.all([
+      const [lead, calls, notes, tasks, extra, people, meetings] = await Promise.all([
         leadSummary(db, lead_id),
         db.query(`SELECT cl.id, cl.called_at, cl.outcome, cl.duration_sec, cl.notes, u.name AS by FROM calls cl LEFT JOIN users u ON u.id = cl.user_id
                   WHERE cl.contact_id = $1 ORDER BY cl.called_at DESC LIMIT 10`, [lead_id]),
-        db.query(`SELECT n.id, n.created_at, n.body, n.pinned, u.name AS by FROM notes n LEFT JOIN users u ON u.id = n.user_id
+        db.query(`SELECT n.id, n.created_at, n.body, n.pinned, n.meeting_id, n.source, u.name AS by FROM notes n LEFT JOIN users u ON u.id = n.user_id
                   WHERE n.contact_id = $1 ORDER BY n.pinned DESC, n.created_at DESC LIMIT 20`, [lead_id]),
-        db.query(`SELECT id, title, due_at, done FROM tasks WHERE contact_id = $1 AND NOT done ORDER BY due_at NULLS LAST`, [lead_id]),
+        db.query(`SELECT t.id, t.title, t.due_at, t.done, p.name AS person, p.role AS person_role, u.name AS assignee
+                  FROM tasks t LEFT JOIN people p ON p.id = t.person_id LEFT JOIN users u ON u.id = t.assignee_id
+                  WHERE t.contact_id = $1 AND NOT t.done ORDER BY t.due_at NULLS LAST`, [lead_id]),
         db.query('SELECT description, employees, est_revenue, custom FROM contacts WHERE id = $1', [lead_id]),
+        db.query('SELECT id, name, role, phone, email FROM people WHERE contact_id = $1 ORDER BY created_at', [lead_id]),
+        db.query(`SELECT m.id, m.title, m.starts_at, m.ends_at, m.status, m.location, p.name AS person, p.role AS person_role,
+                    (SELECT count(*)::int FROM notes n WHERE n.meeting_id = m.id) AS note_count
+                  FROM meetings m LEFT JOIN people p ON p.id = m.person_id WHERE m.contact_id = $1 ORDER BY m.starts_at DESC LIMIT 20`, [lead_id]),
       ]);
-      return { ...lead, ...extra.rows[0], recent_calls: calls.rows, notes: notes.rows, open_tasks: tasks.rows };
+      return {
+        ...lead, ...extra.rows[0], people: people.rows, meetings: meetings.rows,
+        recent_calls: calls.rows, notes: notes.rows, open_tasks: tasks.rows,
+      };
     },
   );
 
@@ -248,33 +266,45 @@ export function buildServer(user) {
       title: z.string().trim().min(1).max(500).describe('e.g. "Email pricing sheet to Mike (mike@acme.com)"'),
       due_at: iso.optional().describe('ISO 8601 date-time with timezone offset'),
       set_follow_up: z.boolean().optional(),
+      person_id: z.string().uuid().optional().describe('A saved person at the company to tag'),
+      person_name: z.string().trim().max(200).optional().describe('Tag a person by name; saved at the company if new'),
+      person_role: z.string().trim().max(200).optional().describe('Their role, e.g. "Estimator"; a role alone is fine'),
     },
-    async (db, { lead_id, title, due_at, set_follow_up }) => {
+    async (db, { lead_id, title, due_at, set_follow_up, person_id, person_name, person_role }) => {
       await assertLead(db, lead_id);
-      const { rows } = await db.query(
-        'INSERT INTO tasks (contact_id, title, due_at, assignee_id, created_by) VALUES ($1, $2, $3, $4, $4) RETURNING id, title, due_at',
-        [lead_id, title, due_at ?? null, user.id],
-      );
+      const task = await createTask(db, {
+        title, contactId: lead_id, dueAt: due_at, personId: person_id,
+        newPerson: person_name || person_role ? { name: person_name || null, role: person_role || null } : undefined,
+      }, user.id);
       if (due_at && set_follow_up !== false) {
         await db.query('UPDATE contacts SET next_follow_up_at = $2, updated_at = now() WHERE id = $1', [lead_id, due_at]);
       }
-      return { task: rows[0] };
+      return { task: { id: task.id, title: task.title, due_at: task.due_at, person: task.person_name, person_role: task.person_role } };
     },
     { write: true },
   );
 
   tool(
     'list_tasks',
-    'List tasks (action items), open by default, optionally for one lead.',
-    { lead_id: leadId.optional(), status: z.enum(['open', 'done', 'all']).optional() },
-    async (db, { lead_id, status = 'open' }) => {
+    'List to-dos / tasks (action items), open by default. Filter by lead, or by whose list they are on (assignee: "me" for the user Claude acts as, a CRM user name or email, or "all", the default).',
+    {
+      lead_id: leadId.optional(),
+      status: z.enum(['open', 'done', 'all']).optional(),
+      assignee: z.string().trim().max(200).optional(),
+      due_before: iso.optional().describe('Only to-dos due before this time, e.g. the end of today'),
+    },
+    async (db, { lead_id, status = 'open', assignee, due_before }) => {
       const params = [];
       const where = [];
       if (lead_id) where.push(`t.contact_id = $${params.push(lead_id)}`);
+      if (assignee && assignee !== 'all') where.push(`t.assignee_id = $${params.push((await findUser(db, assignee)).id)}`);
+      if (due_before) where.push(`t.due_at < $${params.push(due_before)}`);
       if (status !== 'all') where.push(status === 'open' ? 'NOT t.done' : 't.done');
       const { rows } = await db.query(
-        `SELECT t.id, t.title, t.due_at, t.done, t.done_at, c.id AS lead_id, c.name AS lead, c.phone, c.email, u.name AS assignee
+        `SELECT t.id, t.title, t.due_at, t.done, t.done_at, c.id AS lead_id, c.name AS lead, c.phone, c.email, u.name AS assignee,
+           p.id AS person_id, p.name AS person, p.role AS person_role
          FROM tasks t LEFT JOIN contacts c ON c.id = t.contact_id LEFT JOIN users u ON u.id = t.assignee_id
+         LEFT JOIN people p ON p.id = t.person_id
          ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY t.done, t.due_at NULLS LAST, t.created_at DESC LIMIT 200`,
         params,
       );
@@ -373,6 +403,267 @@ export function buildServer(user) {
       return { created: true, lead: await leadSummary(db, contact.id) };
     },
     { write: true },
+  );
+
+  // ---------- People, to-dos, meetings, search, call history ----------
+
+  const personArgs = {
+    person_id: z.string().uuid().optional().describe('A saved person at the company (from search, get_lead or list_people)'),
+    person_name: z.string().trim().max(200).optional().describe('Name of a person at the company; saved as a new person if they are not saved yet'),
+    person_role: z.string().trim().max(200).optional().describe('Their role, e.g. "Estimator" or "Owner". A role alone (no name) is fine'),
+  };
+  const personInput = (a) => ({
+    personId: a.person_id,
+    newPerson: a.person_name || a.person_role ? { name: a.person_name || null, role: a.person_role || null } : undefined,
+  });
+  const tzArg = z.string().trim().max(64).optional().describe('IANA time zone for dates; defaults to America/Los_Angeles (Pacific)');
+  const dateArg = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+  const checkTz = async (db, tz) => {
+    const zone = tz || 'America/Los_Angeles';
+    const { rows } = await db.query('SELECT count(*)::int AS n FROM pg_timezone_names WHERE name = $1', [zone]);
+    if (!rows[0].n) throw new HttpError(400, `Unknown time zone "${zone}"`);
+    return zone;
+  };
+
+  tool(
+    'search',
+    'Quick search across the CRM: companies (by name, website, phone or city) and saved people (by name or role, or by their company\'s name). Use it to find the ids to tag on to-dos and meetings.',
+    { query: z.string().trim().min(1).max(200), lead_id: leadId.optional().describe('Only people at this company') },
+    async (db, { query: q, lead_id }) => search(db, q, { contactId: lead_id || null, limit: 15 }),
+  );
+
+  tool(
+    'list_people',
+    'People saved at a company (name, role, phone, email), plus the lead\'s own contact person field.',
+    { lead_id: leadId },
+    async (db, { lead_id }) => {
+      await assertLead(db, lead_id);
+      const { rows } = await db.query(`${PERSON_SELECT} WHERE p.contact_id = $1 ORDER BY p.created_at`, [lead_id]);
+      const { rows: c } = await db.query('SELECT contact_person, contact_title FROM contacts WHERE id = $1', [lead_id]);
+      return { people: rows, lead_contact_person: c[0].contact_person ? { name: c[0].contact_person, role: c[0].contact_title } : null };
+    },
+  );
+
+  tool(
+    'add_person',
+    'Save a person at a company by name and/or role (e.g. name "Carlos", role "Estimator"). If someone with that name (or that role with no name) is already saved there, returns them and fills in any missing details.',
+    {
+      lead_id: leadId,
+      name: z.string().trim().max(200).optional(),
+      role: z.string().trim().max(200).optional(),
+      phone: z.string().trim().max(100).optional(),
+      email: z.string().trim().max(300).optional(),
+    },
+    async (db, { lead_id, ...fields }) => findOrCreatePerson(db, lead_id, fields, user.id),
+    { write: true },
+  );
+
+  tool(
+    'add_todo',
+    'Add a to-do to a CRM user\'s home-screen list (yours by default). It can tag a company (lead_id) and a person there: a saved person_id, or person_name / person_role, which saves a new person when needed. Use this for any action item, with or without a company.',
+    {
+      title: z.string().trim().min(1).max(500),
+      lead_id: leadId.optional(),
+      ...personArgs,
+      due_at: iso.optional().describe('ISO 8601 date-time with timezone offset'),
+      assignee: z.string().trim().max(200).optional().describe('CRM user name or email; defaults to the user Claude acts as'),
+    },
+    async (db, a) => {
+      const who = await findUser(db, a.assignee);
+      if (a.lead_id) await assertLead(db, a.lead_id);
+      const task = await createTask(db, { title: a.title, contactId: a.lead_id, dueAt: a.due_at, assigneeId: who.id, ...personInput(a) }, user.id);
+      return { todo: task };
+    },
+    { write: true },
+  );
+
+  tool(
+    'update_todo',
+    'Change a to-do: its title, due date (null clears it), done state, company or person.',
+    {
+      task_id: z.string().uuid(),
+      title: z.string().trim().min(1).max(500).optional(),
+      due_at: iso.nullable().optional(),
+      done: z.boolean().optional(),
+      lead_id: leadId.nullable().optional(),
+      ...personArgs,
+      assignee: z.string().trim().max(200).optional(),
+    },
+    async (db, a) => {
+      const patch = {};
+      if (a.title !== undefined) patch.title = a.title;
+      if (a.due_at !== undefined) patch.dueAt = a.due_at;
+      if (a.done !== undefined) patch.done = a.done;
+      if (a.lead_id !== undefined) patch.contactId = a.lead_id;
+      if (a.assignee) patch.assigneeId = (await findUser(db, a.assignee)).id;
+      Object.assign(patch, Object.fromEntries(Object.entries(personInput(a)).filter(([, v]) => v !== undefined)));
+      return { todo: await updateTask(db, a.task_id, patch, user.id) };
+    },
+    { write: true },
+  );
+
+  tool(
+    'book_meeting',
+    'Put a booked meeting with a company on the CRM calendar. Give the start time with its timezone offset, and either an end time or a length in minutes (default 30). It can name the person you are meeting (person_id, or person_name / person_role to save them). Location can be an address or a video link.',
+    {
+      lead_id: leadId,
+      starts_at: iso,
+      ends_at: iso.optional(),
+      duration_min: z.number().int().min(1).max(1440).optional(),
+      title: z.string().trim().max(300).optional().describe('Defaults to "Meeting with <company>"'),
+      location: z.string().trim().max(2000).optional(),
+      ...personArgs,
+      owner: z.string().trim().max(200).optional().describe('CRM user who owns the meeting (name or email); defaults to the user Claude acts as'),
+    },
+    async (db, a) => {
+      await assertLead(db, a.lead_id);
+      const owner = await findUser(db, a.owner);
+      const meeting = await bookMeeting(db, {
+        contactId: a.lead_id, startsAt: a.starts_at, endsAt: a.ends_at, durationMin: a.duration_min, title: a.title,
+        location: a.location, ownerId: owner.id, ...personInput(a),
+      }, user.id);
+      return { meeting };
+    },
+    { write: true },
+  );
+
+  tool(
+    'list_meetings',
+    'Meetings on the CRM calendar, soonest first. By default the ones from today on (Pacific time). Filter by date range (YYYY-MM-DD, inclusive, in the given time zone), company or status.',
+    {
+      from_date: dateArg.optional(),
+      to_date: dateArg.optional(),
+      lead_id: leadId.optional(),
+      status: z.enum(MEETING_STATUSES).optional(),
+      time_zone: tzArg,
+    },
+    async (db, a) => {
+      const tz = await checkTz(db, a.time_zone);
+      const { rows } = await db.query(
+        `SELECT (coalesce($1::date, (now() AT TIME ZONE $3)::date)::timestamp AT TIME ZONE $3) AS f,
+                CASE WHEN $2::date IS NULL THEN NULL ELSE (($2::date + 1)::timestamp AT TIME ZONE $3) END AS t`,
+        [a.from_date ?? (a.lead_id ? '1970-01-01' : null), a.to_date ?? null, tz],
+      );
+      const meetings = await listMeetings(db, { from: rows[0].f, to: rows[0].t, contactId: a.lead_id, status: a.status, limit: 200 });
+      return { time_zone: tz, count: meetings.length, meetings };
+    },
+  );
+
+  tool(
+    'get_meeting',
+    'One meeting with all the notes attached to it.',
+    { meeting_id: z.string().uuid() },
+    async (db, { meeting_id }) => ({ meeting: await getMeeting(db, meeting_id) }),
+  );
+
+  tool(
+    'update_meeting',
+    'Reschedule or change a meeting, or mark it held, cancelled or no_show.',
+    {
+      meeting_id: z.string().uuid(),
+      starts_at: iso.optional(),
+      ends_at: iso.nullable().optional(),
+      duration_min: z.number().int().min(1).max(1440).optional(),
+      title: z.string().trim().max(300).optional(),
+      location: z.string().trim().max(2000).nullable().optional(),
+      status: z.enum(MEETING_STATUSES).optional(),
+      ...personArgs,
+    },
+    async (db, a) => {
+      const patch = { startsAt: a.starts_at, endsAt: a.ends_at, durationMin: a.duration_min, title: a.title, location: a.location, status: a.status, ...personInput(a) };
+      return { meeting: await updateMeeting(db, a.meeting_id, Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)), user.id) };
+    },
+    { write: true },
+  );
+
+  tool(
+    'add_meeting_notes',
+    'Attach notes to a meeting, e.g. a Wispr Flow summary or your own meeting notes. They are saved as a note on the company, linked to the meeting, so they also show on the company timeline. Set source to where they came from, e.g. "Wispr Flow".',
+    { meeting_id: z.string().uuid(), body: z.string().trim().min(1).max(100000), source: z.string().trim().max(60).optional() },
+    async (db, { meeting_id, body, source }) => {
+      const note = await addMeetingNote(db, meeting_id, { body, source }, user.id);
+      return { note_id: note.id, meeting_id, created_at: note.created_at };
+    },
+    { write: true },
+  );
+
+  tool(
+    'list_calls',
+    'Calls logged in the CRM, newest first, with who made them, the company, outcome and notes. Filter by person (CRM user name or email, or "all"), by a day or a date range (YYYY-MM-DD, inclusive, in Pacific time unless time_zone says otherwise), by company or outcome. With no dates it returns the latest calls (limit, default 20). Also returns the cards that person dragged on a cold-call board in the same window, which the dashboard counts as calls too; those are listed separately and never mixed in with logged calls.',
+    {
+      made_by: z.string().trim().max(200).optional().describe('CRM user name or email, "me", or "all" (default all)'),
+      date: dateArg.optional().describe('One day, e.g. 2026-12-05'),
+      from_date: dateArg.optional(),
+      to_date: dateArg.optional(),
+      lead_id: leadId.optional(),
+      outcome: z.enum(OUTCOMES).optional(),
+      limit: z.number().int().min(1).max(500).optional().describe('Most calls to return (default 20 with no dates, 500 with dates)'),
+      include_board_moves: z.boolean().optional().describe('Default true'),
+      time_zone: tzArg,
+    },
+    async (db, a) => {
+      const tz = await checkTz(db, a.time_zone);
+      if (a.date && (a.from_date || a.to_date)) throw new HttpError(400, 'Give either date or from_date/to_date, not both');
+      const from = a.date || a.from_date || null;
+      const to = a.date || a.to_date || null;
+      if (from && to && from > to) throw new HttpError(400, 'from_date is after to_date');
+      const who = a.made_by && a.made_by !== 'all' ? await findUser(db, a.made_by) : null;
+      const limit = a.limit || (from || to ? 500 : 20);
+      const params = [tz];
+      const where = [];
+      if (who) where.push(`cl.user_id = $${params.push(who.id)}`);
+      if (from) where.push(`cl.called_at >= ($${params.push(from)}::date::timestamp AT TIME ZONE $1)`);
+      if (to) where.push(`cl.called_at < (($${params.push(to)}::date + 1)::timestamp AT TIME ZONE $1)`);
+      if (a.lead_id) where.push(`cl.contact_id = $${params.push(a.lead_id)}`);
+      if (a.outcome) where.push(`cl.outcome = $${params.push(a.outcome)}`);
+      const w = where.length ? 'WHERE ' + where.join(' AND ') : '';
+      const { rows: calls } = await db.query(
+        `SELECT cl.id, to_char(cl.called_at AT TIME ZONE $1, 'YYYY-MM-DD HH24:MI') AS local_time, cl.called_at,
+           u.name AS made_by, c.id AS lead_id, c.name AS lead, c.phone, cl.outcome, cl.duration_sec, cl.notes,
+           ts.name AS moved_to
+         FROM calls cl JOIN contacts c ON c.id = cl.contact_id LEFT JOIN users u ON u.id = cl.user_id
+         LEFT JOIN stages ts ON ts.id = cl.to_stage_id
+         ${w} ORDER BY cl.called_at DESC, cl.id LIMIT ${limit + 1}`,
+        params,
+      );
+      const { rows: tot } = !(from || to) ? { rows: [{}] } : await db.query(
+        `SELECT coalesce(sum(k), 0)::int AS n, json_object_agg(outcome, k) AS by_outcome FROM (
+           SELECT cl.outcome, count(*)::int AS k FROM calls cl ${w} GROUP BY cl.outcome) x`,
+        params,
+      );
+      const out = {
+        time_zone: tz,
+        made_by: who ? who.name : 'everyone',
+        window: from || to ? { from_date: from, to_date: to } : `latest ${limit}`,
+        total_logged_calls_in_window: from || to ? tot[0].n : undefined,
+        by_outcome: from || to ? tot[0].by_outcome || {} : undefined,
+        returned: Math.min(calls.length, limit),
+        more_not_shown: calls.length > limit,
+        calls: calls.slice(0, limit),
+      };
+      if (a.include_board_moves !== false) {
+        const mp = [tz];
+        const mw = [`a.type = 'stage.changed'`, 'a.user_id IS NOT NULL', 'a.contact_id IS NOT NULL'];
+        if (who) mw.push(`a.user_id = $${mp.push(who.id)}`);
+        if (from) mw.push(`a.created_at >= ($${mp.push(from)}::date::timestamp AT TIME ZONE $1)`);
+        if (to) mw.push(`a.created_at < (($${mp.push(to)}::date + 1)::timestamp AT TIME ZONE $1)`);
+        if (a.lead_id) mw.push(`a.contact_id = $${mp.push(a.lead_id)}`);
+        const { rows: moves } = await db.query(
+          `SELECT to_char(a.created_at AT TIME ZONE $1, 'YYYY-MM-DD HH24:MI') AS local_time, u.name AS moved_by,
+             c.id AS lead_id, c.name AS lead, a.data->>'pipeline' AS pipeline, a.data->>'from' AS from_column, a.data->>'to' AS to_column
+           FROM activity a JOIN contacts c ON c.id = a.contact_id LEFT JOIN users u ON u.id = a.user_id
+           WHERE ${mw.join(' AND ')}
+             AND NOT EXISTS (SELECT 1 FROM pipelines p WHERE p.name = a.data->>'pipeline' AND p.kind = 'funnel')
+             -- a move made while logging a call is part of that call, not a separate touch
+             AND NOT EXISTS (SELECT 1 FROM activity x WHERE x.type = 'call.logged' AND x.contact_id = a.contact_id
+                             AND x.user_id = a.user_id AND x.created_at = a.created_at)
+           ORDER BY a.created_at DESC LIMIT ${from || to ? 500 : limit}`,
+          mp,
+        );
+        out.board_moves_without_a_logged_call = moves;
+      }
+      return out;
+    },
   );
 
   return server;

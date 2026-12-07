@@ -3,7 +3,7 @@ import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
 import {
-  CheckSquare, Columns3, Funnel, Home, LogOut, Menu as MenuIcon, PhoneCall, PhoneOutgoing, Settings, Upload, Users, X,
+  CalendarDays, CheckSquare, Columns3, Funnel, Home, LogOut, Menu as MenuIcon, PhoneCall, PhoneOutgoing, Settings, Upload, Users, X,
 } from 'lucide-react';
 import { api } from '../api';
 import { useLiveUpdates, useMe, usePipelines } from '../hooks';
@@ -15,6 +15,7 @@ const nav = [
   { to: '/dialer', label: 'Call queue', icon: PhoneOutgoing },
   { to: '/contacts', label: 'Contacts', icon: Users },
   { to: '/tasks', label: 'Tasks', icon: CheckSquare },
+  { to: '/meetings', label: 'Meetings', icon: CalendarDays },
   { to: '/calls', label: 'Call log', icon: PhoneCall },
   { to: '/import', label: 'Import', icon: Upload },
 ];

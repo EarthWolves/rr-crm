@@ -3,15 +3,17 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import {
-  ArrowLeft, ArrowRight, CalendarClock, CheckSquare, Globe, MessageSquare, MoreHorizontal, Phone, PhoneCall, Plus, Sparkles, Trash2, X,
+  ArrowLeft, ArrowRight, CalendarClock, CalendarDays, CheckSquare, Globe, MessageSquare, MoreHorizontal, Phone, PhoneCall, Plus, Sparkles, Trash2, UserPlus, UserRound, X,
 } from 'lucide-react';
-import { api, type Activity, type Attribute, type Call, type Contact, type Note, type Task } from '../api';
+import { api, type Activity, type Attribute, type Call, type Contact, type Meeting, type Note, type Person, type SearchResult, type Task } from '../api';
 import { useAttributes, usePipelines, useUsers } from '../hooks';
-import { CORE_FIELDS, fmtDate, fmtDateTime, fromLocalInput, isOverdue, outcomeOf, prettySite, siteHref, telHref, timeAgo, toLocalInput } from '../lib';
+import { CORE_FIELDS, fmtDate, fmtDateTime, fromLocalInput, isOverdue, outcomeOf, parsePersonText, personLabel, prettySite, siteHref, telHref, timeAgo, toLocalInput } from '../lib';
 import { Button, EmptyState, Menu, MenuItem, PageLoader, Pill, toast } from '../components/ui';
 import { LogCallModal } from '../components/CallForm';
 import { TaskRow } from './Tasks';
 import { NoteCard, NoteComposer, TradesEditor } from '../components/Notes';
+import { TodoComposer } from '../components/TodoList';
+import { BookMeetingModal, MeetingModal, MeetingRow } from '../components/MeetingModal';
 
 type Tab = 'activity' | 'notes' | 'calls' | 'tasks';
 
@@ -121,12 +123,14 @@ export default function ContactDetail() {
               )}
             </div>
           )}
-          {tab === 'tasks' && <ContactTasks contactId={c.id} tasks={tasks} />}
+          {tab === 'tasks' && <ContactTasks contactId={c.id} contactName={c.name} tasks={tasks} />}
         </div>
       </div>
 
       <aside className="w-full shrink-0 overflow-y-auto border-t border-gray-200 bg-gray-50/50 lg:w-96 lg:border-t-0 lg:border-l">
         <PipelinesSection contact={c} />
+        <PeopleSection contact={c} />
+        <MeetingsSection contact={c} />
         <DetailsSection contact={c} />
       </aside>
 
@@ -189,6 +193,84 @@ function PipelinesSection({ contact }: { contact: Contact }) {
         })}
         {!contact.entries.length && <div className="text-sm text-gray-400">Not in any pipeline. {pipelines.length ? 'Use + to add.' : ''}</div>}
       </div>
+    </Section>
+  );
+}
+
+function PeopleSection({ contact }: { contact: Contact }) {
+  const q = useQuery({
+    queryKey: ['search', '', contact.id],
+    queryFn: () => api.get<SearchResult>(`/search?q=&contactId=${contact.id}`).then((r) => r.people),
+  });
+  const [adding, setAdding] = useState(false);
+  const [text, setText] = useState('');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const add = useMutation({
+    mutationFn: (body: Record<string, unknown>) => api.post(`/contacts/${contact.id}/people`, body),
+    onSuccess: () => { setAdding(false); setText(''); setPhone(''); setEmail(''); },
+  });
+  const del = useMutation({ mutationFn: (id: string) => api.del(`/people/${id}`) });
+  const people = q.data || [];
+  return (
+    <Section
+      title="People"
+      action={<button title="Add a person" onClick={() => setAdding((v) => !v)} className="rounded p-0.5 text-gray-400 hover:bg-gray-200 hover:text-gray-700"><Plus className="size-4" /></button>}
+    >
+      {adding && (
+        <form className="mb-2 space-y-1.5 rounded-lg border border-gray-200 bg-white p-2" onSubmit={(e) => { e.preventDefault(); if (text.trim()) add.mutate({ ...parsePersonText(text), phone: phone.trim() || null, email: email.trim() || null }); }}>
+          <input className="input py-1" autoFocus placeholder="Carlos (estimator), or just a role" value={text} onChange={(e) => setText(e.target.value)} />
+          <div className="flex gap-1.5">
+            <input className="input py-1" placeholder="Phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
+            <input className="input py-1" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} />
+          </div>
+          <div className="flex justify-end gap-1.5">
+            <Button size="sm" variant="ghost" onClick={() => setAdding(false)}>Cancel</Button>
+            <Button size="sm" variant="primary" type="submit" disabled={!text.trim()} loading={add.isPending}>Add</Button>
+          </div>
+        </form>
+      )}
+      <div className="space-y-1">
+        {people.map((p: Person) => (
+          <div key={p.id || 'main'} className="group flex items-center gap-2 text-sm">
+            <UserRound className="size-3.5 shrink-0 text-gray-400" />
+            <span className="min-w-0 flex-1 truncate">{personLabel(p)}{!p.id && <span className="text-xs text-gray-400"> · main contact</span>}</span>
+            {p.phone && p.phone !== contact.phone && <a href={`tel:${p.phone}`} className="text-xs text-gray-500 hover:text-indigo-600">{p.phone}</a>}
+            {p.id
+              ? <button title="Remove" onClick={() => confirm(`Remove ${personLabel(p)}?`) && del.mutate(p.id!)} className="rounded p-0.5 text-gray-300 opacity-0 group-hover:opacity-100 hover:text-red-600"><X className="size-3.5" /></button>
+              : <button title="Save as a person" onClick={() => add.mutate({ name: p.name, role: p.role, phone: p.phone, email: p.email })} className="rounded p-0.5 text-gray-300 opacity-0 group-hover:opacity-100 hover:text-indigo-600"><UserPlus className="size-3.5" /></button>}
+          </div>
+        ))}
+        {!q.isLoading && !people.length && <div className="text-sm text-gray-400">No one saved yet. Tag someone in a to-do with @, or use +.</div>}
+      </div>
+    </Section>
+  );
+}
+
+function MeetingsSection({ contact }: { contact: Contact }) {
+  const [booking, setBooking] = useState(false);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const q = useQuery({
+    queryKey: ['meetings', 'contact', contact.id],
+    queryFn: () => api.get<{ meetings: Meeting[] }>(`/meetings?contactId=${contact.id}`).then((r) => r.meetings),
+  });
+  const list = [...(q.data || [])].sort((a, b) => {
+    const now = Date.now();
+    const af = Date.parse(a.starts_at) >= now, bf = Date.parse(b.starts_at) >= now;
+    if (af !== bf) return af ? -1 : 1;
+    return af ? a.starts_at.localeCompare(b.starts_at) : b.starts_at.localeCompare(a.starts_at);
+  });
+  return (
+    <Section
+      title="Meetings"
+      action={<button title="Book a meeting" onClick={() => setBooking(true)} className="rounded p-0.5 text-gray-400 hover:bg-gray-200 hover:text-gray-700"><Plus className="size-4" /></button>}
+    >
+      <div className="-mx-4 divide-y divide-gray-100">
+        {list.map((m) => <MeetingRow key={m.id} m={m} onOpen={setOpenId} showCompany={false} />)}
+      </div>
+      {!q.isLoading && !list.length && <div className="text-sm text-gray-400">None booked.</div>}
+      <BookMeetingModal open={booking} onClose={() => setBooking(false)} company={{ id: contact.id, name: contact.name }} onSaved={(m) => setOpenId(m.id)} />
+      <MeetingModal meetingId={openId} onClose={() => setOpenId(null)} />
     </Section>
   );
 }
@@ -388,6 +470,20 @@ function Timeline({ notes, calls, activity }: { notes: Note[]; calls: Call[]; ac
           icon = <ArrowRight className="size-3.5" />;
           text = <>moved from <b>{a.data.from}</b> to <b style={{ color: a.data.toColor }}>{a.data.to}</b> in {a.data.pipeline}</>;
         }
+        if (a.type === 'meeting.booked') {
+          icon = <CalendarDays className="size-3.5" />;
+          text = <>booked a meeting for <b>{fmtDateTime(a.data.startsAt)}</b></>;
+        }
+        if (a.type === 'meeting.updated') {
+          icon = <CalendarDays className="size-3.5" />;
+          text = a.data.status && a.data.status !== 'scheduled'
+            ? <>marked a meeting <b>{String(a.data.status).replace('_', '-')}</b></>
+            : <>moved a meeting to <b>{fmtDateTime(a.data.startsAt)}</b></>;
+        }
+        if (a.type === 'person.added') {
+          icon = <UserPlus className="size-3.5" />;
+          text = <>added <b>{personLabel({ name: a.data.name, role: a.data.role })}</b></>;
+        }
         if (a.type === 'contact.updated') {
           const changes = Object.entries(a.data.changes || {}) as [string, { from: unknown; to: unknown }][];
           icon = <CalendarClock className="size-3.5" />;
@@ -420,20 +516,10 @@ function Timeline({ notes, calls, activity }: { notes: Note[]; calls: Call[]; ac
   return <div className="mt-4 space-y-3">{items.map((i) => <div key={i.key}>{i.node}</div>)}</div>;
 }
 
-function ContactTasks({ contactId, tasks }: { contactId: string; tasks: Task[] }) {
-  const [title, setTitle] = useState('');
-  const [due, setDue] = useState('');
-  const add = useMutation({
-    mutationFn: () => api.post('/tasks', { title, contactId, dueAt: fromLocalInput(due) }),
-    onSuccess: () => { setTitle(''); setDue(''); },
-  });
+function ContactTasks({ contactId, contactName, tasks }: { contactId: string; contactName: string; tasks: Task[] }) {
   return (
     <div>
-      <form className="flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (title.trim()) add.mutate(); }}>
-        <input className="input min-w-48 flex-1" placeholder="New task, e.g. Email pricing deck" value={title} onChange={(e) => setTitle(e.target.value)} />
-        <input type="datetime-local" className="input w-auto" value={due} onChange={(e) => setDue(e.target.value)} />
-        <Button variant="primary" type="submit" disabled={!title.trim()} loading={add.isPending}>Add task</Button>
-      </form>
+      <TodoComposer defaultTag={{ contactId, contactName }} />
       <div className="mt-4 divide-y divide-gray-100 rounded-xl border border-gray-200 bg-white">
         {tasks.map((t) => <TaskRow key={t.id} task={t} hideContact />)}
         {!tasks.length && <EmptyState icon={<CheckSquare className="size-8" />} title="No tasks" />}

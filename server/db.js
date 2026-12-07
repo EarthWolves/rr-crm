@@ -270,6 +270,46 @@ const migrations = [
   CREATE INDEX lead_claims_session_idx ON lead_claims(session_id, position);
   CREATE INDEX lead_claims_user_idx ON lead_claims(user_id);
   `,
+  // 6: people (saved roles at a company), to-dos that tag a company and a person, booked meetings and
+  // notes attached to a meeting. New tables and nullable columns only: no existing lead data changes.
+  `
+  CREATE TABLE people (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    contact_id uuid NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+    name text,
+    role text,
+    phone text,
+    email text,
+    created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CHECK (coalesce(name, '') <> '' OR coalesce(role, '') <> '')
+  );
+  CREATE INDEX people_contact_idx ON people(contact_id);
+
+  ALTER TABLE tasks ADD COLUMN person_id uuid REFERENCES people(id) ON DELETE SET NULL;
+
+  CREATE TABLE meetings (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    contact_id uuid NOT NULL REFERENCES contacts(id) ON DELETE CASCADE,
+    person_id uuid REFERENCES people(id) ON DELETE SET NULL,
+    title text NOT NULL,
+    starts_at timestamptz NOT NULL,
+    ends_at timestamptz,
+    location text,
+    status text NOT NULL DEFAULT 'scheduled',
+    owner_id uuid REFERENCES users(id) ON DELETE SET NULL,
+    created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+  );
+  CREATE INDEX meetings_starts_idx ON meetings(starts_at);
+  CREATE INDEX meetings_contact_idx ON meetings(contact_id);
+
+  ALTER TABLE notes ADD COLUMN meeting_id uuid REFERENCES meetings(id) ON DELETE SET NULL;
+  ALTER TABLE notes ADD COLUMN source text;
+  CREATE INDEX notes_meeting_idx ON notes(meeting_id);
+  CREATE INDEX calls_user_idx ON calls(user_id, called_at DESC);
+  `,
 ];
 
 export async function migrate() {

@@ -12,6 +12,8 @@ import { router as contactsRouter } from './routes/contacts.js';
 import { router as pipelinesRouter } from './routes/pipelines.js';
 import { router as activityRouter } from './routes/activity.js';
 import { router as queueRouter } from './routes/queue.js';
+import { router as peopleRouter } from './routes/people.js';
+import { router as meetingsRouter } from './routes/meetings.js';
 import { mcpRouter } from './mcp.js';
 import { inboundRouter } from './routes/inbound.js';
 
@@ -41,6 +43,8 @@ export function createApp() {
   api.use(pipelinesRouter);
   api.use(activityRouter);
   api.use(queueRouter);
+  api.use(peopleRouter);
+  api.use(meetingsRouter);
   app.use('/api', api);
 
   app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));

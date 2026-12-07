@@ -65,7 +65,9 @@ test('mcp call loop', { skip: !url && 'TEST_DATABASE_URL not set' }, async () =>
   const client = await connect('/mcp/test-token-123');
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), [
-    'add_action_item', 'add_note', 'complete_task', 'create_lead', 'find_leads', 'get_lead', 'list_pipelines', 'list_tasks', 'log_call', 'move_lead', 'update_lead',
+    'add_action_item', 'add_meeting_notes', 'add_note', 'add_person', 'add_todo', 'book_meeting', 'complete_task', 'create_lead', 'find_leads',
+    'get_lead', 'get_meeting', 'list_calls', 'list_meetings', 'list_people', 'list_pipelines', 'list_tasks', 'log_call', 'move_lead', 'search',
+    'update_lead', 'update_meeting', 'update_todo',
   ]);
   const header = await connect('/mcp', { Authorization: 'Bearer test-token-123' });
   assert.equal((await run(header, 'list_pipelines')).data.pipelines[0].name, 'Cold Calls');

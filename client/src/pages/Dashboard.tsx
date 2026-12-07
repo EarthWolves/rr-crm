@@ -1,12 +1,14 @@
 import { useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import { ArrowRight, Columns3, Home, PhoneOutgoing, Upload } from 'lucide-react';
-import { api, type Activity, type Task } from '../api';
+import { ArrowRight, CalendarDays, Columns3, Home, PhoneOutgoing, Plus, Upload } from 'lucide-react';
+import { api, type Activity, type Meeting, type Task } from '../api';
 import { useMe, usePipelines } from '../hooks';
 import { OUTCOMES, fmtDateTime, outcomeOf, timeAgo } from '../lib';
 import { Avatar, Button, EmptyState, PageHeader, PageLoader, Pill } from '../components/ui';
-import { TaskRow } from './Tasks';
+import { QuickSearch } from '../components/QuickSearch';
+import { TodoPanel } from '../components/TodoList';
+import { BookMeetingModal, MeetingRow } from '../components/MeetingModal';
 
 type Dash = {
   days: number;
@@ -62,6 +64,13 @@ export default function Dashboard() {
         <Link to="/dialer"><Button variant="primary" size="sm"><PhoneOutgoing className="size-3.5" /> Start calling</Button></Link>
       </PageHeader>
       <div className="space-y-4 p-4">
+        <QuickSearch />
+
+        <div className="grid gap-4 lg:grid-cols-3">
+          <div className="lg:col-span-2"><TodoPanel meId={me?.id} /></div>
+          <UpcomingMeetings />
+        </div>
+
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
           <Stat label="Calls" value={d.totals.calls} />
           <Stat label="Conversations" value={d.totals.connects} sub={`${connectRate}% connect rate`} />
@@ -110,7 +119,7 @@ export default function Dashboard() {
           </div>
         </div>
 
-        <div className="grid gap-4 lg:grid-cols-3">
+        <div className="grid gap-4 lg:grid-cols-2">
           <div className="card overflow-hidden">
             <h3 className="border-b border-gray-100 px-4 py-2.5 text-sm font-semibold">Leaderboard</h3>
             <table className="w-full text-sm">
@@ -142,16 +151,6 @@ export default function Dashboard() {
               {!d.followUps.length && <div className="px-4 py-6 text-center text-sm text-gray-400">You're all caught up.</div>}
             </div>
           </div>
-          <div className="card overflow-hidden">
-            <div className="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
-              <h3 className="text-sm font-semibold">My tasks</h3>
-              <Link to="/tasks" className="text-xs text-indigo-600 hover:underline">All tasks</Link>
-            </div>
-            <div className="max-h-72 divide-y divide-gray-50 overflow-y-auto">
-              {d.tasks.map((t) => <TaskRow key={t.id} task={t} />)}
-              {!d.tasks.length && <div className="px-4 py-6 text-center text-sm text-gray-400">No open tasks.</div>}
-            </div>
-          </div>
         </div>
 
         <div className="grid gap-4 lg:grid-cols-3">
@@ -178,6 +177,31 @@ export default function Dashboard() {
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function UpcomingMeetings() {
+  const navigate = useNavigate();
+  const [booking, setBooking] = useState(false);
+  const q = useQuery({
+    queryKey: ['meetings', 'home'],
+    queryFn: () => api.get<{ meetings: Meeting[] }>(`/meetings?from=${new Date().toISOString()}&status=scheduled&limit=8`).then((r) => r.meetings),
+  });
+  return (
+    <div className="card self-start overflow-hidden">
+      <div className="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
+        <h3 className="inline-flex items-center gap-1.5 text-sm font-semibold"><CalendarDays className="size-4 text-gray-400" /> Upcoming meetings</h3>
+        <div className="flex items-center gap-2">
+          <button className="rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700" title="Book a meeting" onClick={() => setBooking(true)}><Plus className="size-4" /></button>
+          <Link to="/meetings" className="text-xs text-indigo-600 hover:underline">Calendar</Link>
+        </div>
+      </div>
+      <div className="max-h-[28rem] divide-y divide-gray-50 overflow-y-auto">
+        {(q.data || []).map((m) => <MeetingRow key={m.id} m={m} onOpen={(id) => navigate(`/meetings?meeting=${id}`)} />)}
+        {!q.isLoading && !q.data?.length && <div className="px-4 py-6 text-center text-sm text-gray-400">No meetings booked.</div>}
+      </div>
+      <BookMeetingModal open={booking} onClose={() => setBooking(false)} onSaved={(m) => navigate(`/meetings?meeting=${m.id}`)} />
     </div>
   );
 }
@@ -211,6 +235,9 @@ function FeedRow({ a }: { a: Activity }) {
       break;
     case 'pipeline.added':
       text = <>added <Contact a={a} /> to {a.data.pipeline}</>;
+      break;
+    case 'meeting.booked':
+      text = <>booked a meeting with <Contact a={a} /> for {fmtDateTime(a.data.startsAt)}</>;
       break;
     case 'contacts.imported':
       text = <>imported {a.data.created} contacts{a.data.updated ? ` and updated ${a.data.updated}` : ''}</>;
