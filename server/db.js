@@ -254,6 +254,22 @@ const migrations = [
   CREATE TRIGGER pipeline_entries_funnel_up AFTER INSERT OR UPDATE OF stage_id ON pipeline_entries
     FOR EACH ROW EXECUTE FUNCTION funnel_advance();
   `,
+  // 5: call-list claims. When someone starts a call list, the leads dealt to them are claimed here so a
+  // teammate setting up a list at the same time gets different cards. One row per lead (the primary key
+  // is what stops two people holding the same lead); a claim lapses at expires_at unless the caller's
+  // open list keeps renewing it, and is removed when they end the list. Adds a table only: no lead changes.
+  `
+  CREATE TABLE lead_claims (
+    contact_id uuid PRIMARY KEY REFERENCES contacts(id) ON DELETE CASCADE,
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_id uuid NOT NULL,
+    position int NOT NULL DEFAULT 0,
+    claimed_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL
+  );
+  CREATE INDEX lead_claims_session_idx ON lead_claims(session_id, position);
+  CREATE INDEX lead_claims_user_idx ON lead_claims(user_id);
+  `,
 ];
 
 export async function migrate() {

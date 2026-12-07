@@ -1,12 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { ChevronLeft, ChevronRight, Globe, MapPin, Phone, PhoneOutgoing, SkipForward, Square } from 'lucide-react';
-import { api, qs, type Call, type Contact, type Note } from '../api';
+import { ApiError, api, qs, type Call, type Contact, type Note } from '../api';
 import { useMe, usePipelines, useUsers } from '../hooks';
 import { OUTCOMES, fmtDateTime, outcomeOf, prettySite, siteHref, telHref, timeAgo } from '../lib';
-import { Avatar, Button, EmptyState, PageHeader, PageLoader, Pill } from '../components/ui';
+import { Avatar, Button, EmptyState, PageHeader, PageLoader, Pill, toast } from '../components/ui';
 import { CallForm } from '../components/CallForm';
 import { useTradeOptions } from '../components/Notes';
 
@@ -18,6 +18,13 @@ export default function CallQueue() {
   const [queue, setQueue] = useState<string[] | null>(null);
   const [index, setIndex] = useState(0);
   const [session, setSession] = useState<Record<string, number>>({});
+  // The open call list on the server: its leads are held for this person so teammates are dealt others.
+  const [listId, setListId] = useState<string | null>(null);
+  const [remaining, setRemaining] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const listRef = useRef<string | null>(null);
+  listRef.current = listId;
 
   const pipelineId = params.get('pipelineId') || pipelines[0]?.id || '';
   const pipeline = pipelines.find((p) => p.id === pipelineId);
@@ -42,21 +49,118 @@ export default function CallQueue() {
     followUp: dueOnly ? 'due' : undefined,
     state: state || undefined,
     trade: trade || undefined,
-    sort: 'queue',
-    limit: 500,
   };
+  const listFilters = Object.fromEntries(Object.entries(filters).filter(([, v]) => v !== undefined)) as Record<string, string>;
   const preview = useQuery({
     queryKey: ['contacts', 'queue', filters],
-    queryFn: () => api.get<{ contacts: Contact[]; total: number }>(`/contacts${qs(filters)}`),
+    // available=1 leaves out leads already on a teammate's open call list.
+    queryFn: () => api.get<{ contacts: Contact[]; total: number }>(`/contacts${qs({ ...filters, sort: 'queue', available: 1, limit: 500 })}`),
     enabled: !queue && (!pipelineId || stageIds.length > 0),
   });
 
+  type Dealt = { sessionId: string; contacts: Contact[]; remaining: number };
+
+  const release = useCallback((id: string | null, keepalive = false) => {
+    if (!id) return;
+    fetch(`/api/call-queue/${id}`, { method: 'DELETE', credentials: 'same-origin', keepalive }).catch(() => {});
+  }, []);
+
+  const resetList = () => {
+    release(listId);
+    setListId(null);
+    setQueue(null);
+    setIndex(0);
+    setRemaining(0);
+  };
+
+  // The server let the list go (e.g. the laptop slept past the hold time): its leads may already be on
+  // a teammate's list, so stop showing them.
+  const lapsed = () => {
+    toast('Your call list lapsed, so its leads went back to the team. Start a new one to keep calling.', true);
+    setListId(null);
+    setQueue(null);
+    setIndex(0);
+    setRemaining(0);
+  };
+
+  const start = async () => {
+    setStarting(true);
+    try {
+      const r = await api.post<Dealt>('/call-queue', { filters: listFilters });
+      if (!r.contacts.length) {
+        toast('No one left to call: teammates have the rest of these leads on their lists.');
+        release(r.sessionId);
+        preview.refetch();
+        return;
+      }
+      setListId(r.sessionId);
+      setQueue(r.contacts.map((c) => c.id));
+      setRemaining(r.remaining);
+      setIndex(0);
+      setSession({});
+    } catch (err) {
+      toast((err as Error).message, true);
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  // Deal the next batch when the caller is three cards from the end of what they hold.
+  useEffect(() => {
+    if (!queue || !listId || loadingMore || remaining <= 0 || index < queue.length - 3) return;
+    setLoadingMore(true);
+    api.post<Dealt>(`/call-queue/${listId}/more`, { filters: listFilters })
+      .then((r) => {
+        setQueue((q) => [...(q || []), ...r.contacts.map((c) => c.id).filter((id) => !q?.includes(id))]);
+        setRemaining(r.contacts.length ? r.remaining : 0);
+      })
+      .catch((err) => {
+        setRemaining(0);
+        if (err instanceof ApiError && err.status === 410) lapsed();
+        else toast(err.message, true);
+      })
+      .finally(() => setLoadingMore(false));
+    // listFilters is rebuilt each render; the list keeps the filters it was started with in the URL.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queue, listId, index, remaining, loadingMore]);
+
+  // Keep the list's leads held while it's open, and hand them back when the page closes.
+  useEffect(() => {
+    if (!listId) return;
+    const beat = setInterval(() => {
+      api.post(`/call-queue/${listId}/heartbeat`).catch((err) => {
+        if (err instanceof ApiError && err.status === 410) lapsed();
+      });
+    }, 60_000);
+    const onHide = () => release(listRef.current, true);
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      clearInterval(beat);
+      window.removeEventListener('pagehide', onHide);
+    };
+  }, [listId, release]);
+
+  // Finished every card: hand the list back rather than holding it until it lapses.
+  const finished = !!queue && index >= queue.length && !loadingMore && remaining <= 0;
+  useEffect(() => {
+    if (finished && listId) {
+      release(listId);
+      setListId(null);
+    }
+  }, [finished, listId, release]);
+
+  // Leaving the page ends the list.
+  useEffect(() => () => release(listRef.current, true), [release]);
+
   if (queue) {
-    const done = index >= queue.length;
+    const done = index >= queue.length && !loadingMore && remaining <= 0;
+    const waiting = index >= queue.length && !done;
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <PageHeader title={<>Calling {pipeline ? `· ${pipeline.name}` : ''}</>} icon={<PhoneOutgoing className="size-4" />}>
-          <span className="text-sm text-gray-500">{Math.min(index + 1, queue.length)} / {queue.length}</span>
+          <span className="text-sm text-gray-500" title="Leads on your list are held for you, so teammates are dealt others">
+            {Math.min(index + 1, queue.length)} / {queue.length}{remaining > 0 ? ` · ${remaining} more` : ''}
+          </span>
           <div className="hidden gap-1 sm:flex">
             {OUTCOMES.filter((o) => session[o.value]).map((o) => (
               <Pill key={o.value} color={o.color}>{o.label} {session[o.value]}</Pill>
@@ -64,14 +168,14 @@ export default function CallQueue() {
           </div>
           <Button size="sm" disabled={index === 0} onClick={() => setIndex(index - 1)}><ChevronLeft className="size-3.5" /></Button>
           <Button size="sm" disabled={done} onClick={() => setIndex(index + 1)}><SkipForward className="size-3.5" /> Skip</Button>
-          <Button size="sm" onClick={() => { setQueue(null); setIndex(0); }}><Square className="size-3.5" /> End session</Button>
+          <Button size="sm" onClick={resetList}><Square className="size-3.5" /> End session</Button>
         </PageHeader>
-        <div className="h-1 bg-gray-100"><div className="h-full bg-indigo-500 transition-all" style={{ width: `${(index / queue.length) * 100}%` }} /></div>
-        {done ? (
+        <div className="h-1 bg-gray-100"><div className="h-full bg-indigo-500 transition-all" style={{ width: `${(index / (queue.length + remaining)) * 100}%` }} /></div>
+        {waiting ? <PageLoader /> : done ? (
           <EmptyState icon={<PhoneOutgoing className="size-10" />} title="Queue complete 🎉">
             You logged {OUTCOMES.reduce((a, o) => a + (session[o.value] || 0), 0)} calls this session.
             <div className="mt-3 flex justify-center gap-2">
-              <Button onClick={() => { setQueue(null); setIndex(0); setSession({}); }}>New session</Button>
+              <Button onClick={() => { resetList(); setSession({}); }}>New session</Button>
               <Link to="/"><Button variant="primary">See dashboard</Button></Link>
             </div>
           </EmptyState>
@@ -152,10 +256,10 @@ export default function CallQueue() {
             <input type="checkbox" checked={dueOnly} onChange={(e) => set({ due: e.target.checked ? '1' : '' })} />
             Only follow-ups that are due
           </label>
-          <Button variant="primary" className="w-full" disabled={!list.length} onClick={() => { setQueue(list.map((c) => c.id)); setIndex(0); setSession({}); }}>
-            <PhoneOutgoing className="size-3.5" /> Start calling {list.length ? `(${list.length})` : ''}
+          <Button variant="primary" className="w-full" disabled={!list.length || starting} onClick={start}>
+            <PhoneOutgoing className="size-3.5" /> Start calling {preview.data?.total ? `(${preview.data.total})` : ''}
           </Button>
-          <p className="text-xs text-gray-500">Never-called contacts come first, then the ones called longest ago.</p>
+          <p className="text-xs text-gray-500">Never-called contacts come first, then the ones called longest ago. Leads on a teammate’s open list are left out, and yours are held for you while you call.</p>
         </div>
         <div className="card overflow-hidden">
           <div className="border-b border-gray-100 px-4 py-2 text-sm font-medium">Up next</div>

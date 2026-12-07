@@ -47,14 +47,15 @@ const SORTS = {
   est_revenue: 'c.est_revenue',
 };
 
-const ENTRIES_JSON = `COALESCE((
+export const ENTRIES_JSON = `COALESCE((
   SELECT json_agg(json_build_object('id', e.id, 'pipeline_id', e.pipeline_id, 'stage_id', e.stage_id)
                   ORDER BY (p.kind = 'funnel'), p.position, p.created_at)
   FROM pipeline_entries e JOIN pipelines p ON p.id = e.pipeline_id WHERE e.contact_id = c.id
 ), '[]') AS entries`;
 
-// Builds the WHERE clause shared by listing and export.
-function buildFilters(q) {
+// Builds the WHERE clause shared by listing, export and the call queue. With userId, available=1
+// leaves out leads that sit on a teammate's open call list.
+export function buildFilters(q, userId = null) {
   const where = [];
   const params = [];
   const p = (v) => {
@@ -88,14 +89,19 @@ function buildFilters(q) {
     }
   }
   if (q.pipelineId === 'none') where.push('NOT EXISTS (SELECT 1 FROM pipeline_entries e WHERE e.contact_id = c.id)');
+  if (q.available === '1' && userId) {
+    where.push(`NOT EXISTS (SELECT 1 FROM lead_claims lc WHERE lc.contact_id = c.id AND lc.expires_at > now() AND lc.user_id <> ${p(userId)})`);
+  }
   return { where: where.length ? `WHERE ${where.join(' AND ')}` : '', params, p };
 }
 
+// Call-queue order: never-called contacts first, then the ones called longest ago.
+export const QUEUE_ORDER = 'c.last_called_at ASC NULLS FIRST, lower(c.name), c.id';
+
 router.get('/', async (req, res) => {
-  const { where, params, p } = buildFilters(req.query);
-  // "queue" puts never-called contacts first, then the ones called longest ago.
+  const { where, params, p } = buildFilters(req.query, req.user.id);
   const order = req.query.sort === 'queue'
-    ? 'c.last_called_at ASC NULLS FIRST, lower(c.name)'
+    ? QUEUE_ORDER
     : `${SORTS[req.query.sort] || 'c.created_at'} ${req.query.dir === 'asc' ? 'ASC' : 'DESC'} NULLS LAST`;
   const limit = Math.min(parseInt(req.query.limit, 10) || 100, 1000);
   const offset = Math.max(parseInt(req.query.offset, 10) || 0, 0);

@@ -57,7 +57,7 @@ export function broadcast(event) {
 export function broadcastOnWrite(req, res, next) {
   if (req.method === 'GET') return next();
   res.on('finish', () => {
-    if (res.statusCode < 400) {
+    if (res.statusCode < 400 && !res.locals.quiet) {
       broadcast({ path: req.baseUrl + req.path, method: req.method, by: req.user?.id });
     }
   });

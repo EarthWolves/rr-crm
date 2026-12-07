@@ -25,6 +25,9 @@ Custom CRM made by Rohan Raval.
 - **Call queue (power dialer).** Pick a pipeline, stages and owner, then work through the list one company at
   a time: click-to-call, see the history, pick an outcome (keys 1–8), write notes, move the stage, set a
   follow-up, then **Save & next**. Logging an outcome suggests the matching stage.
+  Two people calling at once never get the same company: starting a list deals you 20 leads at a time
+  and holds them for you, so a teammate starting the same list is dealt the next ones. Your list tops
+  itself up as you go, and its leads go back to the team when you end it or 15 minutes after the tab closes.
 - **Notes and call logs on every contact.** The activity timeline merges notes, calls, stage changes and field
   edits. You can pin, edit and delete notes.
 - **Tasks and follow-ups.** Scheduling a follow-up while logging a call creates a task. Overdue items are
