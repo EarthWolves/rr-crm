@@ -96,3 +96,30 @@ export function quickDate(kind: 'later' | 'tomorrow' | '3days' | 'week') {
 
 // Mirrors the server's cold_call pipeline template.
 export const COLD_CALL_STAGES = ['Not Contacted', 'Attempted', 'Voicemail Left', 'Gatekeeper', 'Connected', 'Follow-up', 'Meeting Booked', 'Not Interested'];
+
+export const personLabel = (p: { name?: string | null; role?: string | null } | null | undefined) =>
+  !p ? '' : p.name && p.role ? `${p.name} · ${p.role}` : p.name || p.role || '';
+
+// Mirrors the server: "Carlos (estimator)", "Carlos, estimator" or just "estimator".
+const ROLE_WORDS = /\b(owner|founder|co-?founder|estimator|chief estimator|pm|project manager|manager|admin|administrator|office|receptionist|ceo|coo|cfo|cto|president|vp|vice president|gm|general manager|superintendent|super|foreman|sales|account manager|bookkeeper|accountant|partner|principal|director|operations|ops|coordinator|assistant|engineer|precon|preconstruction|purchasing|buyer|controller|lead|head)\b/i;
+export function parsePersonText(text: string): { name: string | null; role: string | null } {
+  const t = text.trim().replace(/\s+/g, ' ');
+  if (!t) return { name: null, role: null };
+  const paren = t.match(/^(.+?)\s*\((.+)\)\s*$/);
+  if (paren) return { name: paren[1].trim(), role: paren[2].trim() };
+  const split = t.match(/^(.+?)\s*(?:,| - | – |\/)\s*(.+)$/);
+  if (split) return { name: split[1].trim(), role: split[2].trim() };
+  if (ROLE_WORDS.test(t)) return { name: null, role: t };
+  return { name: t, role: null };
+}
+
+export const MEETING_STATUS: Record<string, { label: string; color: string }> = {
+  scheduled: { label: 'Scheduled', color: '#0071e3' },
+  held: { label: 'Held', color: '#10b981' },
+  cancelled: { label: 'Cancelled', color: '#94a3b8' },
+  no_show: { label: 'No-show', color: '#f87171' },
+};
+
+export function fmtTime(d: string | null | undefined) {
+  return d ? new Date(d).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
+}

@@ -30,8 +30,18 @@ Custom CRM made by Rohan Raval.
   itself up as you go, and its leads go back to the team when you end it or 15 minutes after the tab closes.
 - **Notes and call logs on every contact.** The activity timeline merges notes, calls, stage changes and field
   edits. You can pin, edit and delete notes.
-- **Tasks and follow-ups.** Scheduling a follow-up while logging a call creates a task. Overdue items are
-  highlighted.
+- **To-do list on Home.** Each teammate gets their own list on the home screen (switch to a teammate's or
+  everyone's). Type `@` to tag a company, then `@` again to tag a person or role there; `@Carlos (estimator)`
+  adds someone new to that company. To-dos are grouped Overdue / Today / Upcoming / No date. Hover a to-do
+  to see a small timeline of that company's latest notes, calls and meetings; it stays open while you hover.
+  Scheduling a follow-up while logging a call still creates a to-do.
+- **Quick search.** A search box at the top of Home (press `/`) finds companies by name, website, city or
+  phone, and saved people by name or role ("estimator"). Picking one opens the company.
+- **People.** Each company keeps a list of people with their role, phone and email. The lead's own contact
+  person shows there too and is saved the first time you tag them.
+- **Meetings.** Book a meeting with a company (and the person you're meeting) from Home, the company page or
+  the Meetings calendar. Each meeting holds its notes: paste or dictate Wispr Flow or other meeting notes into
+  it and they also land on the company's timeline. Mark meetings held, cancelled or no-show.
 - **Contacts table.** Search, filters (owner, pipeline, stage, state, last outcome, never called, follow-up
   due, tag), sorting, bulk assign / add to pipeline / tag / delete, and CSV export.
 - **Custom fields.** Add text, number, dropdown, date, checkbox, URL, phone and email attributes.
@@ -77,7 +87,15 @@ did it in the UI.
    a password; rotate `MCP_TOKEN` to revoke it.
 
 Tools: `find_leads`, `get_lead`, `list_pipelines`, `create_lead`, `log_call`, `add_note`, `move_lead`,
-`add_action_item`, `list_tasks`, `complete_task`, `update_lead`. Nothing deletes data. `create_lead` skips
+`add_action_item`, `list_tasks`, `complete_task`, `update_lead`, `search`, `list_people`, `add_person`,
+`add_todo`, `update_todo`, `book_meeting`, `list_meetings`, `get_meeting`, `update_meeting`,
+`add_meeting_notes`, `list_calls`. Nothing deletes data.
+
+`list_calls` answers questions like "my last 20 calls" or "every call Jo made on Dec 5": filter by who made
+them, a day or a date range (Pacific time unless you give another time zone), lead or outcome. It counts only
+calls that were logged, and lists cards that were dragged to a new column without a logged call separately.
+`add_todo` tags a company and a person (`@` in the app), `book_meeting` and `list_meetings` work the
+calendar, and `add_meeting_notes` saves Wispr Flow or other notes onto a meeting. `create_lead` skips
 companies that already exist (same name, phone or website). `move_lead` works on the funnel too; with no
 pipeline named it uses the one that has the column you asked for.
 
@@ -107,7 +125,11 @@ server/
   routes/contacts.js  contacts CRUD, filters, bulk actions, import, CSV export
   routes/pipelines.js pipelines, stages, board, entries
   routes/activity.js  calls, notes, tasks, custom fields, team, dashboard, feed
+  routes/people.js    people at a company, quick search, the hover timeline digest
+  routes/meetings.js  meetings and their notes
+  mcp.js              MCP server (Claude connector)
 client/src/
-  pages/              Dashboard, Contacts, ContactDetail, PipelineBoard, CallQueue, Import, Tasks, Calls, Settings
-  components/         Layout, CallForm (log-a-call), shared UI
+  pages/              Dashboard, Contacts, ContactDetail, PipelineBoard, CallQueue, Import, Tasks, Meetings, Calls, Settings
+  components/         Layout, CallForm (log-a-call), QuickSearch, TodoList + Mentions (@ tags), HoverTimeline,
+                      MeetingModal, shared UI
 ```

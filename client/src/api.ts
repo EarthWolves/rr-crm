@@ -86,6 +86,10 @@ export type Note = {
   user_name: string | null;
   user_color: string | null;
   contact_name?: string;
+  meeting_id?: string | null;
+  source?: string | null;
+  meeting_title?: string | null;
+  meeting_starts_at?: string | null;
 };
 
 export type Task = {
@@ -99,6 +103,71 @@ export type Task = {
   contact_name: string | null;
   assignee_name: string | null;
   assignee_color: string | null;
+  person_id?: string | null;
+  person_name?: string | null;
+  person_role?: string | null;
+};
+
+export type Person = {
+  id: string | null; // null: the lead's own contact-person field, not saved as a person yet
+  contact_id: string;
+  contact_name: string;
+  name: string | null;
+  role: string | null;
+  phone: string | null;
+  email: string | null;
+};
+
+export type CompanyHit = {
+  id: string;
+  name: string;
+  city: string | null;
+  state: string | null;
+  phone: string | null;
+  website: string | null;
+  contact_person: string | null;
+  contact_title: string | null;
+  stage: string | null;
+};
+
+export type SearchResult = { companies: CompanyHit[]; people: Person[] };
+
+export type MeetingStatus = 'scheduled' | 'held' | 'cancelled' | 'no_show';
+
+export type Meeting = {
+  id: string;
+  contact_id: string;
+  contact_name: string;
+  contact_phone: string | null;
+  person_id: string | null;
+  person_name: string | null;
+  person_role: string | null;
+  title: string;
+  starts_at: string;
+  ends_at: string | null;
+  location: string | null;
+  status: MeetingStatus;
+  owner_id: string | null;
+  owner_name: string | null;
+  owner_color: string | null;
+  note_count: number;
+  notes?: Note[];
+};
+
+export type DigestItem = {
+  kind: 'note' | 'call' | 'meeting';
+  id: string;
+  at: string;
+  body: string | null;
+  outcome: string | null;
+  source: string | null;
+  meeting_title: string | null;
+  by: string | null;
+};
+
+export type Digest = {
+  company: { id: string; name: string; phone: string | null; city: string | null; state: string | null; call_count: number; last_outcome: string | null; stage: string | null };
+  items: DigestItem[];
 };
 
 export type Attribute = { id: string; key: string; label: string; type: string; options: string[]; position: number };

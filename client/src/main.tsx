@@ -18,6 +18,7 @@ import CallQueue from './pages/CallQueue';
 import Import from './pages/Import';
 import Tasks from './pages/Tasks';
 import Calls from './pages/Calls';
+import Meetings from './pages/Meetings';
 import Settings from './pages/Settings';
 
 const queryClient = new QueryClient({
@@ -57,6 +58,7 @@ function App() {
         <Route path="import" element={<Import />} />
         <Route path="tasks" element={<Tasks />} />
         <Route path="calls" element={<Calls />} />
+        <Route path="meetings" element={<Meetings />} />
         <Route path="settings" element={<Settings />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
