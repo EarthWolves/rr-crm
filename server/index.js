@@ -11,6 +11,7 @@ import { HttpError, broadcastOnWrite, sseHandler } from './util.js';
 import { router as contactsRouter } from './routes/contacts.js';
 import { router as pipelinesRouter } from './routes/pipelines.js';
 import { router as activityRouter } from './routes/activity.js';
+import { router as queueRouter } from './routes/queue.js';
 import { mcpRouter } from './mcp.js';
 import { inboundRouter } from './routes/inbound.js';
 
@@ -37,6 +38,7 @@ export function createApp() {
   api.get('/events', sseHandler);
   api.use(broadcastOnWrite);
   api.use('/contacts', contactsRouter);
+  api.use('/queue', queueRouter);
   api.use(pipelinesRouter);
   api.use(activityRouter);
   app.use('/api', api);

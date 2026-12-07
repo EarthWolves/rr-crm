@@ -118,9 +118,11 @@ export type Activity = {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  data: Record<string, any>;
+  constructor(status: number, message: string, data: Record<string, any> = {}) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -132,7 +134,7 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, data.error || res.statusText);
+  if (!res.ok) throw new ApiError(res.status, data.error || res.statusText, data);
   return data as T;
 }
 

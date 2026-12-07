@@ -53,8 +53,9 @@ const ENTRIES_JSON = `COALESCE((
   FROM pipeline_entries e JOIN pipelines p ON p.id = e.pipeline_id WHERE e.contact_id = c.id
 ), '[]') AS entries`;
 
-// Builds the WHERE clause shared by listing and export.
-function buildFilters(q) {
+// Builds the WHERE clause shared by listing and export. userId is the signed-in user, for filters
+// relative to them (unclaimed=1 leaves out leads a teammate has open in their call queue).
+function buildFilters(q, { userId } = {}) {
   const where = [];
   const params = [];
   const p = (v) => {
@@ -88,11 +89,14 @@ function buildFilters(q) {
     }
   }
   if (q.pipelineId === 'none') where.push('NOT EXISTS (SELECT 1 FROM pipeline_entries e WHERE e.contact_id = c.id)');
+  if (q.unclaimed === '1' && userId) {
+    where.push(`NOT EXISTS (SELECT 1 FROM call_claims cc WHERE cc.contact_id = c.id AND cc.user_id <> ${p(userId)} AND cc.expires_at > now())`);
+  }
   return { where: where.length ? `WHERE ${where.join(' AND ')}` : '', params, p };
 }
 
 router.get('/', async (req, res) => {
-  const { where, params, p } = buildFilters(req.query);
+  const { where, params, p } = buildFilters(req.query, { userId: req.user.id });
   // "queue" puts never-called contacts first, then the ones called longest ago.
   const order = req.query.sort === 'queue'
     ? 'c.last_called_at ASC NULLS FIRST, lower(c.name)'
@@ -124,7 +128,7 @@ function csvCell(v) {
 }
 
 router.get('/export.csv', async (req, res) => {
-  const { where, params } = buildFilters(req.query);
+  const { where, params } = buildFilters(req.query, { userId: req.user.id });
   const [{ rows }, attrs, users, pipelines] = await Promise.all([
     query(`SELECT c.*, ${ENTRIES_JSON} FROM contacts c ${where} ORDER BY lower(c.name)`, params),
     query('SELECT key, label FROM attributes ORDER BY position, created_at'),

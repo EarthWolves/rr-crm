@@ -254,6 +254,17 @@ const migrations = [
   CREATE TRIGGER pipeline_entries_funnel_up AFTER INSERT OR UPDATE OF stage_id ON pipeline_entries
     FOR EACH ROW EXECUTE FUNCTION funnel_advance();
   `,
+  // 5: call-queue claims. While someone has a lead open in the call queue it is leased to them, so two
+  // teammates working the same list never get the same card. Leases expire on their own if a tab dies.
+  `
+  CREATE TABLE call_claims (
+    contact_id uuid PRIMARY KEY REFERENCES contacts(id) ON DELETE CASCADE,
+    user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    claimed_at timestamptz NOT NULL DEFAULT now(),
+    expires_at timestamptz NOT NULL
+  );
+  CREATE INDEX call_claims_user_idx ON call_claims(user_id);
+  `,
 ];
 
 export async function migrate() {

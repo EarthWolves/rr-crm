@@ -1,14 +1,31 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { ChevronLeft, ChevronRight, Globe, MapPin, Phone, PhoneOutgoing, SkipForward, Square } from 'lucide-react';
-import { api, qs, type Call, type Contact, type Note } from '../api';
+import { ChevronLeft, ChevronRight, Globe, MapPin, Phone, PhoneOutgoing, SkipForward, Square, Users } from 'lucide-react';
+import { api, ApiError, qs, type Call, type Contact, type Note } from '../api';
 import { useMe, usePipelines, useUsers } from '../hooks';
 import { OUTCOMES, fmtDateTime, outcomeOf, prettySite, siteHref, telHref, timeAgo } from '../lib';
 import { Avatar, Button, EmptyState, PageHeader, PageLoader, Pill } from '../components/ui';
 import { CallForm } from '../components/CallForm';
 import { useTradeOptions } from '../components/Notes';
+
+// While a lead is on your card it is claimed for you on the server, so a teammate working the same
+// list is dealt a different one. Claims last 20 minutes and are renewed while the card stays open.
+const RENEW_MS = 5 * 60_000;
+
+type Claim = { id: string; status: 'pending' | 'ok' | 'taken'; message?: string };
+
+// keepalive lets the release go through even while the page is closing.
+function releaseClaim(contactId?: string) {
+  fetch('/api/queue/release', {
+    method: 'POST',
+    keepalive: true,
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(contactId ? { contactId } : {}),
+  }).catch(() => {});
+}
 
 export default function CallQueue() {
   const [params, setParams] = useSearchParams();
@@ -18,6 +35,11 @@ export default function CallQueue() {
   const [queue, setQueue] = useState<string[] | null>(null);
   const [index, setIndex] = useState(0);
   const [session, setSession] = useState<Record<string, number>>({});
+  const [sessionStart, setSessionStart] = useState('');
+  const [skipped, setSkipped] = useState(0);
+  const [claim, setClaim] = useState<Claim | null>(null);
+  const direction = useRef<'forward' | 'back'>('forward');
+  const current = queue && index < queue.length ? queue[index] : undefined;
 
   const pipelineId = params.get('pipelineId') || pipelines[0]?.id || '';
   const pipeline = pipelines.find((p) => p.id === pipelineId);
@@ -42,6 +64,7 @@ export default function CallQueue() {
     followUp: dueOnly ? 'due' : undefined,
     state: state || undefined,
     trade: trade || undefined,
+    unclaimed: 1,
     sort: 'queue',
     limit: 500,
   };
@@ -51,28 +74,97 @@ export default function CallQueue() {
     enabled: !queue && (!pipelineId || stageIds.length > 0),
   });
 
+  // Claim the lead before showing its card. Moving forward, a lead a teammate is on (or already called
+  // during this session) is dropped and the next one tried; going back to one shows who has it instead.
+  useEffect(() => {
+    if (!current) return;
+    const id = current;
+    let cancelled = false;
+    let held = false;
+    let renew: ReturnType<typeof setInterval> | undefined;
+    const reclaim = () => api.post('/queue/claim', { contactId: id }).catch(() => {});
+    const onShow = (e: PageTransitionEvent) => { if (e.persisted && held) reclaim(); };
+    setClaim({ id, status: 'pending' });
+    api.post('/queue/claim', { contactId: id, since: sessionStart })
+      .then(() => {
+        if (cancelled) return releaseClaim(id);
+        held = true;
+        setClaim({ id, status: 'ok' });
+        renew = setInterval(reclaim, RENEW_MS);
+        window.addEventListener('pageshow', onShow);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        const status = err instanceof ApiError ? err.status : 0;
+        if (status === 404 || (status === 409 && direction.current === 'forward')) {
+          if (status === 409) setSkipped((n) => n + 1);
+          setQueue((q) => q && q.filter((x) => x !== id));
+        } else if (status === 409) {
+          setClaim({ id, status: 'taken', message: err.message });
+        } else {
+          setClaim({ id, status: 'ok' }); // don't block calling over a hiccup
+        }
+      });
+    return () => {
+      cancelled = true;
+      clearInterval(renew);
+      window.removeEventListener('pageshow', onShow);
+      if (held) releaseClaim(id);
+    };
+  }, [current, sessionStart]);
+
+  // Ending the session, leaving the page or closing the tab lets go of everything we hold.
+  const inSession = queue !== null;
+  useEffect(() => {
+    if (!inSession) return;
+    const onHide = () => releaseClaim();
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      window.removeEventListener('pagehide', onHide);
+      releaseClaim();
+    };
+  }, [inSession]);
+
+  const go = (to: number) => {
+    direction.current = to < index ? 'back' : 'forward';
+    setIndex(to);
+  };
+
   if (queue) {
     const done = index >= queue.length;
     return (
       <div className="flex min-h-0 flex-1 flex-col">
         <PageHeader title={<>Calling {pipeline ? `· ${pipeline.name}` : ''}</>} icon={<PhoneOutgoing className="size-4" />}>
           <span className="text-sm text-gray-500">{Math.min(index + 1, queue.length)} / {queue.length}</span>
+          {skipped > 0 && (
+            <span className="text-xs text-gray-400" title="A teammate is calling these, or already called them during your session">
+              Skipped {skipped} {skipped === 1 ? 'lead' : 'leads'} a teammate is on
+            </span>
+          )}
           <div className="hidden gap-1 sm:flex">
             {OUTCOMES.filter((o) => session[o.value]).map((o) => (
               <Pill key={o.value} color={o.color}>{o.label} {session[o.value]}</Pill>
             ))}
           </div>
-          <Button size="sm" disabled={index === 0} onClick={() => setIndex(index - 1)}><ChevronLeft className="size-3.5" /></Button>
-          <Button size="sm" disabled={done} onClick={() => setIndex(index + 1)}><SkipForward className="size-3.5" /> Skip</Button>
+          <Button size="sm" disabled={index === 0} onClick={() => go(index - 1)}><ChevronLeft className="size-3.5" /></Button>
+          <Button size="sm" disabled={done} onClick={() => go(index + 1)}><SkipForward className="size-3.5" /> Skip</Button>
           <Button size="sm" onClick={() => { setQueue(null); setIndex(0); }}><Square className="size-3.5" /> End session</Button>
         </PageHeader>
-        <div className="h-1 bg-gray-100"><div className="h-full bg-indigo-500 transition-all" style={{ width: `${(index / queue.length) * 100}%` }} /></div>
+        <div className="h-1 bg-gray-100"><div className="h-full bg-indigo-500 transition-all" style={{ width: `${queue.length ? (index / queue.length) * 100 : 100}%` }} /></div>
         {done ? (
           <EmptyState icon={<PhoneOutgoing className="size-10" />} title="Queue complete 🎉">
             You logged {OUTCOMES.reduce((a, o) => a + (session[o.value] || 0), 0)} calls this session.
             <div className="mt-3 flex justify-center gap-2">
               <Button onClick={() => { setQueue(null); setIndex(0); setSession({}); }}>New session</Button>
               <Link to="/"><Button variant="primary">See dashboard</Button></Link>
+            </div>
+          </EmptyState>
+        ) : !claim || claim.id !== current || claim.status === 'pending' ? (
+          <PageLoader />
+        ) : claim.status === 'taken' ? (
+          <EmptyState icon={<Users className="size-10" />} title={claim.message || 'A teammate is calling this lead'}>
+            <div className="mt-3 flex justify-center">
+              <Button onClick={() => go(index + 1)}><SkipForward className="size-3.5" /> Next lead</Button>
             </div>
           </EmptyState>
         ) : (
@@ -82,7 +174,7 @@ export default function CallQueue() {
             pipelineId={pipelineId}
             onLogged={(outcome) => {
               setSession((s) => ({ ...s, [outcome]: (s[outcome] || 0) + 1 }));
-              setIndex((i) => i + 1);
+              go(index + 1);
             }}
           />
         )}
@@ -152,7 +244,14 @@ export default function CallQueue() {
             <input type="checkbox" checked={dueOnly} onChange={(e) => set({ due: e.target.checked ? '1' : '' })} />
             Only follow-ups that are due
           </label>
-          <Button variant="primary" className="w-full" disabled={!list.length} onClick={() => { setQueue(list.map((c) => c.id)); setIndex(0); setSession({}); }}>
+          <Button variant="primary" className="w-full" disabled={!list.length} onClick={() => {
+            direction.current = 'forward';
+            setQueue(list.map((c) => c.id));
+            setIndex(0);
+            setSession({});
+            setSkipped(0);
+            setSessionStart(new Date().toISOString());
+          }}>
             <PhoneOutgoing className="size-3.5" /> Start calling {list.length ? `(${list.length})` : ''}
           </Button>
           <p className="text-xs text-gray-500">Never-called contacts come first, then the ones called longest ago.</p>
