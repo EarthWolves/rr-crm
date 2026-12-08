@@ -319,3 +319,18 @@ test('to-do action types and edits; a call logged as Meeting booked books the me
   assert.equal(t.data.todo.kind, 'call_back');
   assert.equal((await run('update_todo', { task_id: t.data.todo.id, type: 'email' })).data.todo.kind, 'email');
 });
+
+test('deleting a tagged name from a to-do drops just that tag', { skip }, async () => {
+  const ro = {};
+  await call(ro, 'POST', '/auth/login', { email: 'ro@x.com', password: 'password1' });
+  const express = (await db.query("SELECT id FROM contacts WHERE name = 'Express Painting'")).rows[0];
+  let r = await call(ro, 'POST', '/tasks', { title: 'Call back Daniel at Express Painting', contactId: express.id, newPerson: { name: 'Daniel', role: 'Owner' } });
+  const id = r.body.task.id;
+  assert.deepEqual([r.body.task.contact_id, r.body.task.person_name], [express.id, 'Daniel']);
+  r = await call(ro, 'PATCH', `/tasks/${id}`, { title: 'Call back at Express Painting', personId: null });
+  assert.deepEqual([r.body.task.contact_id, r.body.task.person_id], [express.id, null]);
+  r = await call(ro, 'PATCH', `/tasks/${id}`, { title: 'Call back', contactId: null, personId: null });
+  assert.deepEqual([r.body.task.contact_id, r.body.task.person_id, r.body.task.title], [null, null, 'Call back']);
+  // The person saved at the company stays saved.
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM people WHERE contact_id = $1 AND name = 'Daniel'", [express.id])).rows[0].n, 1);
+});

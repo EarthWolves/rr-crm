@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { CalendarPlus, CheckSquare, Trash2, UserRound, X } from 'lucide-react';
+import { CalendarDays, CalendarPlus, CheckSquare, Trash2, UserRound, X } from 'lucide-react';
 import { api, type Task } from '../api';
 import { useUsers } from '../hooks';
-import { TASK_KINDS, fmtDateTime, fromLocalInput, isOverdue, personLabel, quickDate, taskKindLabel, toLocalInput } from '../lib';
+import { TASK_KINDS, findName, fmtDateTime, fromLocalInput, isOverdue, joinLocal, personLabel, removedFromTitle, splitLocal, taskKindLabel, titleParts, toLocalInput } from '../lib';
 import { Avatar, EmptyState, Menu, MenuItem, PageHeader, PageLoader } from '../components/ui';
 import { HoverTimeline } from '../components/HoverTimeline';
 import { TodoComposer } from '../components/TodoList';
-import { MentionInput, TagChips, tagPayload, type Tag } from '../components/Mentions';
+import { MentionInput, tagPayload, type Tag } from '../components/Mentions';
 import { KindIcon, kindColor } from '../components/TaskKind';
 
 const taskTag = (t: Task): Tag | null =>
@@ -33,14 +33,24 @@ function useClickOutside(active: boolean, save: () => void) {
   return ref;
 }
 
-// Click the title to edit it (and its @ tag) in place.
+// Double-click the title to edit it in place. Typing @ tags a company (or a person there);
+// deleting a tagged name from the text drops that tag.
 function TitleEditor({ task, onSave, onDone }: { task: Task; onSave: (patch: Record<string, unknown>) => void; onDone: () => void }) {
   const [title, setTitle] = useState(task.title);
   const [tag, setTag] = useState<Tag | null>(taskTag(task));
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const el = inputRef.current;
+    if (el) { el.focus(); el.setSelectionRange(el.value.length, el.value.length); }
+  }, []);
   const save = () => {
+    const next = title.trim();
     const patch: Record<string, unknown> = {};
-    if (title.trim() && title.trim() !== task.title) patch.title = title.trim();
+    if (next && next !== task.title) patch.title = next;
+    const after = next || task.title;
     if (!sameTag(tag, taskTag(task))) Object.assign(patch, tagPayload(tag));
+    else if (removedFromTitle(task.title, after, task.contact_name)) Object.assign(patch, { contactId: null, personId: null });
+    else if (task.person_id && removedFromTitle(task.title, after, task.person_name || task.person_role)) patch.personId = null;
     if (Object.keys(patch).length) onSave(patch);
     onDone();
   };
@@ -48,44 +58,72 @@ function TitleEditor({ task, onSave, onDone }: { task: Task; onSave: (patch: Rec
   return (
     <div
       ref={ref}
-      className="space-y-1"
       onKeyDown={(e) => { if (e.key === 'Escape' && !e.defaultPrevented) { e.preventDefault(); onDone(); } }}
     >
-      <MentionInput className="w-full" value={title} onChange={setTitle} tag={tag} onTag={setTag} onSubmit={save} autoFocus placeholder="To-do… type @ to tag a company or person" />
-      <div className="flex flex-wrap items-center gap-2">
-        <TagChips tag={tag} onTag={setTag} />
-        <span className="text-[11px] text-gray-400">Enter to save · Esc to cancel</span>
-      </div>
+      <MentionInput bare inputRef={inputRef} className="w-full" value={title} onChange={setTitle} tag={tag} onTag={setTag} onSubmit={save} placeholder="To-do… type @ to tag a company or person" />
     </div>
   );
 }
 
-// Click the time to change it.
+// Click the time to type a new date and time (the date box has a calendar).
 function DueEditor({ task, onSave, onDone }: { task: Task; onSave: (patch: Record<string, unknown>) => void; onDone: () => void }) {
-  const [due, setDue] = useState(toLocalInput(task.due_at));
-  const commit = (v: string | null) => {
-    const next = v ? fromLocalInput(v) : null;
+  const [start] = useState(() => splitLocal(toLocalInput(task.due_at)));
+  const [date, setDate] = useState(start[0]);
+  const [time, setTime] = useState(start[1]);
+  const dateRef = useRef<HTMLInputElement>(null);
+  const commit = (next: string | null) => {
     const cur = task.due_at ? new Date(task.due_at).toISOString() : null;
     if (next !== cur) onSave({ dueAt: next });
     onDone();
   };
-  const ref = useClickOutside(true, () => commit(due));
+  const save = () => commit(fromLocalInput(joinLocal(date, time)));
+  const ref = useClickOutside(true, save);
+  const bare = 'border-0 bg-transparent p-0 text-xs text-gray-700 outline-none focus:bg-indigo-50/60 rounded';
   return (
-    <div ref={ref} className="mt-1 flex flex-wrap items-center gap-1.5" onKeyDown={(e) => {
-      if (e.key === 'Enter') { e.preventDefault(); commit(due); }
-      if (e.key === 'Escape') { e.preventDefault(); onDone(); }
-    }}>
-      <input type="datetime-local" autoFocus className="input w-auto py-0.5 text-xs" value={due} onChange={(e) => setDue(e.target.value)} />
-      {([['later', 'Later today'], ['tomorrow', 'Tomorrow'], ['week', 'Next week']] as const).map(([k, label]) => (
-        <button key={k} type="button" className="rounded px-1.5 py-0.5 text-xs text-gray-500 hover:bg-gray-100 hover:text-gray-700" onClick={() => commit(toLocalInput(quickDate(k)))}>{label}</button>
-      ))}
+    <span
+      ref={ref}
+      className="inline-flex items-center gap-1"
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') { e.preventDefault(); save(); }
+        if (e.key === 'Escape') { e.preventDefault(); onDone(); }
+      }}
+    >
+      Due
+      <input ref={dateRef} type="date" autoFocus aria-label="Date" className={clsx(bare, 'w-[7.6rem]')} value={date} onChange={(e) => setDate(e.target.value)} />
+      <input type="time" aria-label="Time" className={clsx(bare, 'w-[5.6rem]')} value={time} onChange={(e) => setTime(e.target.value)} />
+      <button type="button" title="Pick a date" className="rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700" onClick={() => { try { dateRef.current?.showPicker(); } catch { dateRef.current?.focus(); } }}>
+        <CalendarDays className="size-3.5" />
+      </button>
       {task.due_at && (
-        <button type="button" className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-xs text-gray-500 hover:bg-red-50 hover:text-red-600" onClick={() => commit(null)}>
-          <X className="size-3" />No time
+        <button type="button" title="Remove the time" className="rounded p-0.5 text-gray-400 hover:bg-red-50 hover:text-red-600" onClick={() => commit(null)}>
+          <X className="size-3.5" />
         </button>
       )}
-      <button type="button" className="rounded bg-indigo-600 px-2 py-0.5 text-xs text-white hover:bg-indigo-700" onClick={() => commit(due)}>Save</button>
-    </div>
+    </span>
+  );
+}
+
+// The title, with the tagged company as a link and the person highlighted, right in the text.
+function TitleText({ task, title, hideContact }: { task: Task; title: string; hideContact?: boolean }) {
+  const personName = task.person_name || task.person_role;
+  const parts = titleParts(title, task.contact_id ? task.contact_name : null, task.person_id ? personName : null);
+  const inText = parts.some((p) => p.kind === 'company');
+  return (
+    <>
+      {parts.map((p, i) =>
+        p.kind === 'company' && !hideContact ? (
+          <Link key={i} to={`/contacts/${task.contact_id}`} onDoubleClick={(e) => e.stopPropagation()} className="text-indigo-700 hover:underline">{p.text}</Link>
+        ) : p.kind ? (
+          <span key={i} className={p.kind === 'company' ? 'font-medium' : 'text-emerald-700'}>{p.text}</span>
+        ) : (
+          <span key={i}>{p.text}</span>
+        ),
+      )}
+      {/* Tagged, but the title doesn't name the company: keep the link on the same line. */}
+      {!inText && task.contact_id && !hideContact && (
+        <> <Link to={`/contacts/${task.contact_id}`} onDoubleClick={(e) => e.stopPropagation()} className="text-indigo-700 hover:underline">· {task.contact_name}</Link></>
+      )}
+    </>
   );
 }
 
@@ -98,6 +136,7 @@ export function TaskRow({ task, hideContact }: { task: Task; hideContact?: boole
   const dueAt = pending && 'dueAt' in pending ? (pending.dueAt as string | null) : task.due_at;
   const kind = pending && 'kind' in pending ? (pending.kind as string | null) : task.kind;
   const person = personLabel({ name: task.person_name, role: task.person_role });
+  const personInTitle = !!task.person_id && findName(title, task.person_name || task.person_role) >= 0;
   return (
     <HoverTimeline contactId={hideContact || editing ? null : task.contact_id} className="group flex items-start gap-2.5 px-3 py-2 hover:bg-gray-50/70">
       <input type="checkbox" className="mt-0.5 size-4" checked={task.done} onChange={(e) => update.mutate({ done: e.target.checked })} />
@@ -127,38 +166,33 @@ export function TaskRow({ task, hideContact }: { task: Task; hideContact?: boole
         {editing === 'title' ? (
           <TitleEditor task={task} onSave={(p) => update.mutate(p)} onDone={() => setEditing(null)} />
         ) : (
-          <button
-            type="button"
-            title="Click to edit"
-            onClick={() => setEditing('title')}
-            className={clsx('block w-full cursor-text truncate rounded text-left text-sm hover:bg-white hover:ring-1 hover:ring-gray-200', task.done && 'text-gray-400 line-through')}
+          <div
+            title="Double-click to edit"
+            onDoubleClick={(e) => { e.preventDefault(); window.getSelection()?.removeAllRanges(); setEditing('title'); }}
+            className={clsx('truncate text-sm leading-5 select-none', task.done && 'text-gray-400 line-through')}
           >
-            {title}
-          </button>
-        )}
-        {editing !== 'title' && (
-          <div className="flex flex-wrap items-center gap-x-2 text-xs text-gray-500">
-            {!hideContact && task.contact_id && (
-              <Link to={`/contacts/${task.contact_id}`} className="hover:text-indigo-600 hover:underline">{task.contact_name}</Link>
-            )}
-            {person && <span className="inline-flex items-center gap-0.5 text-emerald-700"><UserRound className="size-3" />{person}</span>}
-            {editing !== 'due' && (dueAt ? (
-              <button
-                type="button"
-                title="Change the time"
-                onClick={() => setEditing('due')}
-                className={clsx('rounded hover:bg-gray-100 hover:text-gray-800', !task.done && isOverdue(dueAt) && 'font-medium text-red-600')}
-              >
-                Due {fmtDateTime(dueAt)}
-              </button>
-            ) : !task.done && (
-              <button type="button" onClick={() => setEditing('due')} className="inline-flex items-center gap-0.5 rounded text-gray-400 opacity-0 group-hover:opacity-100 hover:text-gray-700">
-                <CalendarPlus className="size-3" />Add time
-              </button>
-            ))}
+            <TitleText task={task} title={title} hideContact={hideContact} />
           </div>
         )}
-        {editing === 'due' && <DueEditor task={{ ...task, due_at: dueAt }} onSave={(p) => update.mutate(p)} onDone={() => setEditing(null)} />}
+        <div className="flex flex-wrap items-center gap-x-2 text-xs text-gray-500">
+          {person && !personInTitle && <span className="inline-flex items-center gap-0.5 text-emerald-700"><UserRound className="size-3" />{person}</span>}
+          {editing === 'due' ? (
+            <DueEditor task={{ ...task, due_at: dueAt }} onSave={(p) => update.mutate(p)} onDone={() => setEditing(null)} />
+          ) : dueAt ? (
+            <button
+              type="button"
+              title="Change the date or time"
+              onClick={() => setEditing('due')}
+              className={clsx('rounded hover:text-gray-800', !task.done && isOverdue(dueAt) && 'font-medium text-red-600')}
+            >
+              Due {fmtDateTime(dueAt)}
+            </button>
+          ) : !task.done && (
+            <button type="button" onClick={() => setEditing('due')} className="inline-flex items-center gap-0.5 rounded text-gray-400 opacity-0 group-hover:opacity-100 hover:text-gray-700">
+              <CalendarPlus className="size-3" />Add a time
+            </button>
+          )}
+        </div>
       </div>
       {task.assignee_name && <Avatar user={{ name: task.assignee_name, color: task.assignee_color || '#999' }} size={20} />}
       <button className="rounded p-1 text-gray-300 opacity-0 group-hover:opacity-100 hover:text-red-600" onClick={() => del.mutate()}>

@@ -33,7 +33,7 @@ function mentionAt(text: string, caret: number) {
 
 // A text box where "@" tags a company or a person there, and "@Name (role)" adds someone new.
 export function MentionInput({
-  value, onChange, tag, onTag, placeholder, onSubmit, className, inputRef, autoFocus,
+  value, onChange, tag, onTag, placeholder, onSubmit, className, inputRef, autoFocus, bare,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -44,6 +44,7 @@ export function MentionInput({
   className?: string;
   inputRef?: RefObject<HTMLInputElement | null>;
   autoFocus?: boolean;
+  bare?: boolean; // edit in place: no box, same background as the text around it
 }) {
   const inner = useRef<HTMLInputElement>(null);
   const ref = inputRef ?? inner;
@@ -117,7 +118,7 @@ export function MentionInput({
       <input
         ref={ref}
         autoFocus={autoFocus}
-        className="input w-full"
+        className={bare ? 'w-full border-0 bg-transparent p-0 text-sm leading-5 outline-none' : 'input w-full'}
         placeholder={placeholder}
         value={value}
         onChange={(e) => { onChange(e.target.value); setCaret(e.target.selectionStart ?? e.target.value.length); }}

@@ -34,7 +34,9 @@ Custom CRM made by Rohan Raval.
   everyone's). Type `@` to tag a company, then `@` again to tag a person or role there; `@Carlos (estimator)`
   adds someone new to that company. To-dos are grouped Overdue / Today / Upcoming / No date. Hover a to-do
   to see a small timeline of that company's latest notes, calls and meetings; it stays open while you hover.
-  Click a to-do's title to edit it (and its `@` tag) in place, or its time to change or clear it. Quick action
+  Double-click a to-do to edit it in place; the tagged company shows as a link right in the text, and
+  deleting a tagged name from the text drops that tag. Click the time to type a new date and time (the date
+  has a calendar). Quick action
   chips (Call back, Email, Call back a person, Send demo) set the to-do's type and fill in the title from the
   tag, like "Call back Carlos"; the type's icon on each row changes it. Scheduling a follow-up while logging a
   call still creates a to-do.

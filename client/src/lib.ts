@@ -145,3 +145,49 @@ export function kindTitle(kind: TaskKind, tag: { contactName: string; personText
     case 'send_demo': return who ? `Send demo to ${who}` : 'Send demo';
   }
 }
+
+// Where a name sits in a to-do's title, as a whole word (any case), or -1.
+export function findName(title: string, name: string | null | undefined) {
+  const n = name?.trim();
+  if (!n) return -1;
+  const t = title.toLowerCase();
+  const target = n.toLowerCase();
+  const word = /[\p{L}\p{N}]/u;
+  for (let i = t.indexOf(target); i >= 0; i = t.indexOf(target, i + 1)) {
+    const before = i > 0 ? title[i - 1] : '';
+    const after = title[i + target.length] ?? '';
+    if (!word.test(before) && !word.test(after)) return i;
+  }
+  return -1;
+}
+
+export type TitlePart = { text: string; kind?: 'company' | 'person' };
+
+// Splits a to-do's title so the tagged company and person can show as links in the text.
+export function titleParts(title: string, company?: string | null, person?: string | null): TitlePart[] {
+  const marks: { at: number; len: number; kind: 'company' | 'person' }[] = [];
+  const c = findName(title, company);
+  if (c >= 0) marks.push({ at: c, len: company!.trim().length, kind: 'company' });
+  const p = findName(title, person);
+  if (p >= 0 && !marks.some((m) => p < m.at + m.len && m.at < p + person!.trim().length)) {
+    marks.push({ at: p, len: person!.trim().length, kind: 'person' });
+  }
+  marks.sort((a, b) => a.at - b.at);
+  const parts: TitlePart[] = [];
+  let i = 0;
+  for (const m of marks) {
+    if (m.at > i) parts.push({ text: title.slice(i, m.at) });
+    parts.push({ text: title.slice(m.at, m.at + m.len), kind: m.kind });
+    i = m.at + m.len;
+  }
+  if (i < title.length) parts.push({ text: title.slice(i) });
+  return parts;
+}
+
+// True when an edit took a name out of the title, so its tag should go with it.
+export const removedFromTitle = (before: string, after: string, name: string | null | undefined) =>
+  findName(before, name) >= 0 && findName(after, name) < 0;
+
+// "2026-12-09T14:30" <-> ["2026-12-09", "14:30"], for separate date and time boxes.
+export const splitLocal = (v: string): [string, string] => (v ? [v.slice(0, 10), v.slice(11, 16)] : ['', '']);
+export const joinLocal = (date: string, time: string) => (date ? `${date}T${time || '09:00'}` : '');
