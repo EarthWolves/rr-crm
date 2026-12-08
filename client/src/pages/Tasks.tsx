@@ -5,8 +5,9 @@ import clsx from 'clsx';
 import { CalendarDays, CalendarPlus, CheckSquare, Trash2, UserRound, X } from 'lucide-react';
 import { api, type Task } from '../api';
 import { useUsers } from '../hooks';
-import { TASK_KINDS, findName, fmtDateTime, fromLocalInput, isOverdue, joinLocal, personLabel, removedFromTitle, splitLocal, taskKindLabel, titleParts, toLocalInput } from '../lib';
-import { Avatar, EmptyState, Menu, MenuItem, PageHeader, PageLoader } from '../components/ui';
+import { TASK_KINDS, findName, inversePatch, restoreBody, undoLabel, fmtDateTime, fromLocalInput, isOverdue, joinLocal, personLabel, removedFromTitle, splitLocal, taskKindLabel, titleParts, toLocalInput } from '../lib';
+import { Avatar, EmptyState, Menu, MenuItem, PageHeader, PageLoader, toast } from '../components/ui';
+import { currentId, noteMoved, pushUndo, undoKey } from '../components/undo';
 import { HoverTimeline } from '../components/HoverTimeline';
 import { TodoComposer } from '../components/TodoList';
 import { MentionInput, tagPayload, type Tag } from '../components/Mentions';
@@ -128,8 +129,23 @@ function TitleText({ task, title, hideContact }: { task: Task; title: string; hi
 }
 
 export function TaskRow({ task, hideContact }: { task: Task; hideContact?: boolean }) {
-  const update = useMutation({ mutationFn: (patch: Record<string, unknown>) => api.patch(`/tasks/${task.id}`, patch) });
-  const del = useMutation({ mutationFn: () => api.del(`/tasks/${task.id}`) });
+  // Every change and delete can be undone with Ctrl+Z / Cmd+Z.
+  const update = useMutation({
+    mutationFn: (patch: Record<string, unknown>) => api.patch(`/tasks/${task.id}`, patch),
+    // Take the "before" values when the change starts; by the time it saves, the row has refreshed.
+    onMutate: (patch) => ({ id: task.id, back: inversePatch(task, patch) }),
+    onSuccess: (_r, patch, ctx) => {
+      if (ctx) pushUndo(undoLabel(patch), () => api.patch(`/tasks/${currentId(ctx.id)}`, ctx.back));
+    },
+  });
+  const del = useMutation({
+    mutationFn: () => api.del(`/tasks/${task.id}`),
+    onMutate: () => ({ id: task.id, body: restoreBody(task) }),
+    onSuccess: (_r, _v, ctx) => {
+      if (ctx) pushUndo('the delete', () => api.post<{ task: Task }>('/tasks', ctx.body).then((r) => noteMoved(ctx.id, r.task.id)));
+      toast(`To-do deleted · ${undoKey} to undo`);
+    },
+  });
   const [editing, setEditing] = useState<'title' | 'due' | null>(null);
   const pending = update.isPending ? update.variables : null;
   const title = (pending?.title as string | undefined) ?? task.title;

@@ -40,3 +40,16 @@ test('quick action titles', () => {
   assert.equal(kindTitle('send_demo', { contactName: 'Express Painting' }), 'Send demo to Express Painting');
   assert.equal(kindTitle('call_back_person', null), 'Call back @');
 });
+
+test('undo puts back only what a change touched', async () => {
+  const { inversePatch, restoreBody, undoLabel } = await import('./lib.ts');
+  const task = { title: 'Call back Carlos', due_at: '2026-12-09T22:00:00.000Z', kind: 'call_back', done: false, contact_id: 'c1', person_id: 'p1', assignee_id: 'u1' };
+  assert.deepEqual(inversePatch(task, { title: 'Email Carlos' }), { title: 'Call back Carlos' });
+  assert.deepEqual(inversePatch(task, { dueAt: null }), { dueAt: '2026-12-09T22:00:00.000Z' });
+  assert.deepEqual(inversePatch(task, { done: true }), { done: false });
+  assert.deepEqual(inversePatch(task, { title: 'Call back', contactId: null, personId: null }), { title: 'Call back Carlos', contactId: 'c1', personId: 'p1' });
+  assert.deepEqual(inversePatch({ ...task, kind: undefined }, { kind: 'email' }), { kind: null });
+  assert.deepEqual(restoreBody(task), { title: 'Call back Carlos', dueAt: '2026-12-09T22:00:00.000Z', kind: 'call_back', done: false, assigneeId: 'u1', contactId: 'c1', personId: 'p1' });
+  assert.equal(undoLabel({ dueAt: null }), 'the time change');
+  assert.equal(undoLabel({ done: true }), 'the check-off');
+});

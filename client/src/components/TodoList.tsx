@@ -9,6 +9,7 @@ import { Button } from './ui';
 import { MentionInput, TagChips, tagPayload, type Tag } from './Mentions';
 import { TaskRow } from '../pages/Tasks';
 import { KindChips } from './TaskKind';
+import { currentId, pushUndo } from './undo';
 
 // New to-do: type "@" to tag a company, then "@" again for a person or role there.
 // A quick action (call back, email, ...) fills in the title from the tag and can be edited after.
@@ -20,8 +21,11 @@ export function TodoComposer({ assigneeId, defaultTag, compact }: { assigneeId?:
   const auto = useRef(''); // the last title a quick action filled in
   const inputRef = useRef<HTMLInputElement>(null);
   const add = useMutation({
-    mutationFn: () => api.post('/tasks', { title: title.trim(), kind, dueAt: fromLocalInput(due), assigneeId, ...tagPayload(tag) }),
-    onSuccess: () => { setTitle(''); setDue(''); setKind(null); auto.current = ''; setTag(defaultTag ?? null); },
+    mutationFn: () => api.post<{ task: Task }>('/tasks', { title: title.trim(), kind, dueAt: fromLocalInput(due), assigneeId, ...tagPayload(tag) }),
+    onSuccess: (r) => {
+      pushUndo('adding the to-do', () => api.del(`/tasks/${currentId(r.task.id)}`));
+      setTitle(''); setDue(''); setKind(null); auto.current = ''; setTag(defaultTag ?? null);
+    },
   });
   const ready = !!title.trim() && !/@\s*$/.test(title);
   const submit = () => { if (ready && !add.isPending) add.mutate(); };

@@ -20,6 +20,7 @@ import Tasks from './pages/Tasks';
 import Calls from './pages/Calls';
 import Meetings from './pages/Meetings';
 import Settings from './pages/Settings';
+import { useUndoShortcut } from './components/undo';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -37,6 +38,7 @@ const queryClient = new QueryClient({
 
 function App() {
   const me = useMe();
+  useUndoShortcut();
   if (me.isLoading) return <PageLoader />;
   if (!me.data) {
     return (

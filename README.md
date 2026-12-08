@@ -36,7 +36,9 @@ Custom CRM made by Rohan Raval.
   to see a small timeline of that company's latest notes, calls and meetings; it stays open while you hover.
   Double-click a to-do to edit it in place; the tagged company shows as a link right in the text, and
   deleting a tagged name from the text drops that tag. Click the time to type a new date and time (the date
-  has a calendar). Quick action
+  has a calendar). Ctrl+Z (Cmd+Z on a Mac) undoes the last to-do change, even after it saved: an edit, a
+  time, a type, a tag, a check-off, a delete or a new to-do, one step at a time. Inside a text box it undoes
+  typing as usual. Quick action
   chips (Call back, Email, Call back a person, Send demo) set the to-do's type and fill in the title from the
   tag, like "Call back Carlos"; the type's icon on each row changes it. Scheduling a follow-up while logging a
   call still creates a to-do.
