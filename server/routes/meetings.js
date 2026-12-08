@@ -25,6 +25,7 @@ export const meetingSchema = z.object({
   location: z.string().trim().max(2000).nullable().optional(),
   status: z.enum(MEETING_STATUSES).optional(),
   ownerId: z.string().uuid().nullable().optional(),
+  callId: z.string().uuid().nullable().optional(),
 });
 
 export const MEETING_SELECT = `SELECT m.*, c.name AS contact_name, c.phone AS contact_phone,
@@ -55,12 +56,12 @@ export async function bookMeeting(db, input, userId) {
   const endsAt = endOf(body.startsAt, body.endsAt, body.durationMin);
   if (endsAt && new Date(endsAt) < new Date(body.startsAt)) throw new HttpError(400, 'The meeting ends before it starts');
   const { rows } = await db.query(
-    `INSERT INTO meetings (contact_id, person_id, title, starts_at, ends_at, location, status, owner_id, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+    `INSERT INTO meetings (contact_id, person_id, title, starts_at, ends_at, location, status, owner_id, created_by, call_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
     [c[0].id, personId, body.title || `Meeting with ${c[0].name}`, body.startsAt, endsAt, body.location || null,
-      body.status || 'scheduled', body.ownerId === undefined ? userId : body.ownerId, userId],
+      body.status || 'scheduled', body.ownerId === undefined ? userId : body.ownerId, userId, body.callId ?? null],
   );
-  await logActivity(db, { contactId: c[0].id, userId, type: 'meeting.booked', data: { meetingId: rows[0].id, startsAt: body.startsAt } });
+  await logActivity(db, { contactId: c[0].id, userId, type: 'meeting.booked', data: { meetingId: rows[0].id, startsAt: body.startsAt, ...(body.callId ? { callId: body.callId } : {}) } });
   return getMeeting(db, rows[0].id);
 }
 

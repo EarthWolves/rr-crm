@@ -10,7 +10,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod';
 import { query, tx } from './db.js';
 import { HttpError, broadcast, notFound, parse } from './util.js';
-import { OUTCOMES, addNote, createTask, logCall, updateTask } from './routes/activity.js';
+import { OUTCOMES, TASK_KINDS, addNote, createTask, logCall, updateTask } from './routes/activity.js';
 import { PERSON_SELECT, findOrCreatePerson, search } from './routes/people.js';
 import { MEETING_STATUSES, addMeetingNote, bookMeeting, getMeeting, listMeetings, updateMeeting } from './routes/meetings.js';
 import { addEntries, moveEntry } from './routes/pipelines.js';
@@ -210,7 +210,7 @@ export function buildServer(user) {
 
   tool(
     'log_call',
-    `Log a cold call on a lead, exactly like the call logger in the app: records the outcome and notes, bumps the call count and last outcome, optionally moves the lead to a column and sets a follow-up (which also creates a "Follow up with ..." task). Write notes as detailed as possible: who you spoke with, what was said, objections, current suppliers or tools, budget, timing, next steps. Outcomes: ${OUTCOMES.join(', ')}.`,
+    `Log a cold call on a lead, exactly like the call logger in the app: records the outcome and notes, bumps the call count and last outcome, optionally moves the lead to a column and sets a follow-up (which also creates a "Follow up with ..." task). When the call booked a meeting, pass meeting_at (and who it's with) to put it on the meetings calendar too. Write notes as detailed as possible: who you spoke with, what was said, objections, current suppliers or tools, budget, timing, next steps. Outcomes: ${OUTCOMES.join(', ')}.`,
     {
       lead_id: leadId,
       outcome: z.enum(OUTCOMES),
@@ -220,15 +220,31 @@ export function buildServer(user) {
       follow_up_at: iso.optional().describe('ISO 8601 date-time with timezone offset for the next follow-up'),
       duration_sec: z.number().int().min(0).max(86400).optional(),
       called_at: iso.optional().describe('When the call happened; defaults to now'),
+      meeting_at: iso.optional().describe('When the call booked a meeting: its start (ISO 8601 with offset). Puts it on the CRM calendar, linked to this call'),
+      meeting_minutes: z.number().int().min(5).max(1440).optional().describe('Meeting length; default 30'),
+      meeting_title: z.string().trim().max(300).optional(),
+      meeting_location: z.string().trim().max(2000).optional().describe('Address, phone or video link'),
+      meeting_person_id: z.string().uuid().optional().describe('Saved person the meeting is with'),
+      meeting_person_name: z.string().trim().max(200).optional().describe('Name of who the meeting is with; saved as a person if new'),
+      meeting_person_role: z.string().trim().max(200).optional(),
     },
     async (db, a) => {
       const lead = await assertLead(db, a.lead_id);
       const move = a.move_to_column ? await resolveMove(db, lead.id, a.move_to_column, a.pipeline, user.id) : {};
+      const meeting = a.meeting_at ? {
+        startsAt: a.meeting_at, durationMin: a.meeting_minutes, title: a.meeting_title, location: a.meeting_location,
+        personId: a.meeting_person_id,
+        newPerson: a.meeting_person_name || a.meeting_person_role ? { name: a.meeting_person_name || null, role: a.meeting_person_role || null } : undefined,
+      } : undefined;
       const call = await logCall(db, lead.id, {
         outcome: a.outcome, notes: a.notes, durationSec: a.duration_sec, calledAt: a.called_at,
-        entryId: move.entryId, stageId: move.stageId, followUpAt: a.follow_up_at,
+        entryId: move.entryId, stageId: move.stageId, followUpAt: a.follow_up_at, meeting,
       }, user.id);
-      return { logged_call_id: call.id, lead: await leadSummary(db, lead.id) };
+      return {
+        logged_call_id: call.id,
+        ...(call.meeting ? { meeting_id: call.meeting.id, meeting_already_on_calendar: call.meeting.existing } : {}),
+        lead: await leadSummary(db, lead.id),
+      };
     },
     { write: true },
   );
@@ -463,6 +479,7 @@ export function buildServer(user) {
     'Add a to-do to a CRM user\'s home-screen list (yours by default). It can tag a company (lead_id) and a person there: a saved person_id, or person_name / person_role, which saves a new person when needed. Use this for any action item, with or without a company.',
     {
       title: z.string().trim().min(1).max(500),
+      type: z.enum(TASK_KINDS).optional().describe('Quick action type: call_back, email, call_back_person (call back a specific person) or send_demo'),
       lead_id: leadId.optional(),
       ...personArgs,
       due_at: iso.optional().describe('ISO 8601 date-time with timezone offset'),
@@ -471,7 +488,7 @@ export function buildServer(user) {
     async (db, a) => {
       const who = await findUser(db, a.assignee);
       if (a.lead_id) await assertLead(db, a.lead_id);
-      const task = await createTask(db, { title: a.title, contactId: a.lead_id, dueAt: a.due_at, assigneeId: who.id, ...personInput(a) }, user.id);
+      const task = await createTask(db, { title: a.title, kind: a.type, contactId: a.lead_id, dueAt: a.due_at, assigneeId: who.id, ...personInput(a) }, user.id);
       return { todo: task };
     },
     { write: true },
@@ -479,10 +496,11 @@ export function buildServer(user) {
 
   tool(
     'update_todo',
-    'Change a to-do: its title, due date (null clears it), done state, company or person.',
+    'Change a to-do: its title, action type, due date (null clears it), done state, company or person.',
     {
       task_id: z.string().uuid(),
       title: z.string().trim().min(1).max(500).optional(),
+      type: z.enum(TASK_KINDS).nullable().optional().describe('call_back, email, call_back_person, send_demo, or null to clear'),
       due_at: iso.nullable().optional(),
       done: z.boolean().optional(),
       lead_id: leadId.nullable().optional(),
@@ -492,6 +510,7 @@ export function buildServer(user) {
     async (db, a) => {
       const patch = {};
       if (a.title !== undefined) patch.title = a.title;
+      if (a.type !== undefined) patch.kind = a.type;
       if (a.due_at !== undefined) patch.dueAt = a.due_at;
       if (a.done !== undefined) patch.done = a.done;
       if (a.lead_id !== undefined) patch.contactId = a.lead_id;
