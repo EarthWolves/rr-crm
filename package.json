@@ -12,7 +12,7 @@
     "dev:client": "npm --prefix client run dev",
     "build": "npm --prefix client install --include=dev && npm --prefix client run build",
     "start": "node server/index.js",
-    "test": "node --test --test-concurrency=1 server/test/*.test.js"
+    "test": "node --test --test-concurrency=1 server/test/*.test.js client/src/*.test.ts"
   },
   "license": "MIT",
   "dependencies": {
