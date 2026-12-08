@@ -123,3 +123,25 @@ export const MEETING_STATUS: Record<string, { label: string; color: string }> = 
 export function fmtTime(d: string | null | undefined) {
   return d ? new Date(d).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }) : '';
 }
+
+// Quick action types for a to-do. Mirrors the server's TASK_KINDS.
+export const TASK_KINDS = [
+  { value: 'call_back', label: 'Call back' },
+  { value: 'email', label: 'Email' },
+  { value: 'call_back_person', label: 'Call back a person' },
+  { value: 'send_demo', label: 'Send demo' },
+] as const;
+export type TaskKind = (typeof TASK_KINDS)[number]['value'];
+export const taskKindLabel = (k: string | null | undefined) => TASK_KINDS.find((t) => t.value === k)?.label ?? '';
+
+// The title a quick action fills in: "Call back Carlos", "Email Century Painting", "Send demo to Daniel".
+export function kindTitle(kind: TaskKind, tag: { contactName: string; personText?: string | null } | null) {
+  const person = tag?.personText ? tag.personText.split(' · ')[0] : '';
+  const who = person || tag?.contactName || '';
+  switch (kind) {
+    case 'call_back': return who ? `Call back ${who}` : 'Call back';
+    case 'email': return who ? `Email ${who}` : 'Email';
+    case 'call_back_person': return person ? `Call back ${person}` : 'Call back @';
+    case 'send_demo': return who ? `Send demo to ${who}` : 'Send demo';
+  }
+}

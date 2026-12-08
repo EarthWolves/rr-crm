@@ -5,6 +5,7 @@ import { getInviteCode, regenerateInviteCode, requireAdmin } from '../auth.js';
 import { HttpError, logActivity, notFound, parse } from '../util.js';
 import { moveEntry } from './pipelines.js';
 import { resolvePerson } from './people.js';
+import { bookMeeting } from './meetings.js';
 
 export const router = Router();
 
@@ -25,6 +26,15 @@ const callSchema = z.object({
   entryId: z.string().uuid().optional(),
   stageId: z.string().uuid().optional(),
   followUpAt: dt.nullable().optional(),
+  // Book the meeting the call set up (the call logger sends this with "Meeting booked").
+  meeting: z.object({
+    startsAt: dt,
+    durationMin: z.number().int().min(5).max(24 * 60).optional(),
+    title: z.string().trim().max(300).optional(),
+    location: z.string().trim().max(2000).nullable().optional(),
+    personId: z.string().uuid().nullable().optional(),
+    newPerson: z.object({ name: z.string().trim().max(200).nullable().optional(), role: z.string().trim().max(200).nullable().optional() }).nullable().optional(),
+  }).optional(),
 });
 
 // Log a call: insert it, roll up the contact's call stats, optionally move a pipeline entry and
@@ -62,13 +72,27 @@ export async function logCall(db, contactId, body, userId) {
     );
   }
   await logActivity(db, { contactId: contact.id, userId, type: 'call.logged', data: { outcome: body.outcome, callId: rows[0].id } });
+  if (body.meeting) {
+    // The same company at the same start time is the same meeting: link it rather than book it twice.
+    const { rows: same } = await db.query(
+      `SELECT id FROM meetings WHERE contact_id = $1 AND starts_at = $2 AND status <> 'cancelled' LIMIT 1`,
+      [contact.id, body.meeting.startsAt],
+    );
+    if (same[0]) {
+      await db.query('UPDATE meetings SET call_id = coalesce(call_id, $2) WHERE id = $1', [same[0].id, rows[0].id]);
+      rows[0].meeting = { id: same[0].id, existing: true };
+    } else {
+      const m = await bookMeeting(db, { ...body.meeting, contactId: contact.id, callId: rows[0].id }, userId);
+      rows[0].meeting = { id: m.id, existing: false };
+    }
+  }
   return rows[0];
 }
 
 router.post('/contacts/:id/calls', async (req, res) => {
   const body = parse(callSchema, req.body);
-  const call = await tx((db) => logCall(db, req.params.id, body, req.user.id));
-  res.status(201).json({ call });
+  const { meeting, ...call } = await tx((db) => logCall(db, req.params.id, body, req.user.id));
+  res.status(201).json({ call, meeting: meeting || null });
 });
 
 const CALL_SELECT = `SELECT cl.*, u.name AS user_name, u.color AS user_color, c.name AS contact_name, c.phone AS contact_phone,
@@ -196,8 +220,11 @@ router.delete('/notes/:id', async (req, res) => {
 
 // ---------- Tasks ----------
 
+export const TASK_KINDS = ['call_back', 'email', 'call_back_person', 'send_demo'];
+
 const taskSchema = z.object({
   title: z.string().trim().min(1).max(500),
+  kind: z.enum(TASK_KINDS).nullable().optional(),
   contactId: z.string().uuid().nullable().optional(),
   personId: z.string().uuid().nullable().optional(),
   newPerson: z.object({ name: z.string().trim().max(200).nullable().optional(), role: z.string().trim().max(200).nullable().optional() }).nullable().optional(),
@@ -243,9 +270,9 @@ export async function createTask(db, input, userId) {
   const body = parse(taskSchema, input);
   const { personId, contactId } = await resolvePerson(db, body.contactId ?? null, body, userId);
   const { rows } = await db.query(
-    `INSERT INTO tasks (contact_id, person_id, title, due_at, assignee_id, done, done_at, created_by)
-     VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 THEN now() END, $7) RETURNING id`,
-    [contactId, personId, body.title, body.dueAt ?? null, body.assigneeId === undefined ? userId : body.assigneeId, body.done ?? false, userId],
+    `INSERT INTO tasks (contact_id, person_id, title, due_at, assignee_id, done, done_at, created_by, kind)
+     VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $6 THEN now() END, $7, $8) RETURNING id`,
+    [contactId, personId, body.title, body.dueAt ?? null, body.assigneeId === undefined ? userId : body.assigneeId, body.done ?? false, userId, body.kind ?? null],
   );
   const { rows: full } = await db.query(`${TASK_SELECT} WHERE t.id = $1`, [rows[0].id]);
   return full[0];
@@ -262,6 +289,7 @@ export async function updateTask(db, id, input, userId) {
     sets.push(`${col} = $${params.length}`);
   };
   if (body.title !== undefined) set('title', body.title);
+  if (body.kind !== undefined) set('kind', body.kind);
   if (body.dueAt !== undefined) set('due_at', body.dueAt);
   if (body.assigneeId !== undefined) set('assignee_id', body.assigneeId);
   if (body.contactId !== undefined || body.personId !== undefined || body.newPerson) {

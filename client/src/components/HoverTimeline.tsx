@@ -29,11 +29,11 @@ export function HoverTimeline({ contactId, children, className }: { contactId: s
   };
   useEffect(() => () => { clearTimeout(openTimer.current); clearTimeout(closeTimer.current); }, []);
 
-  if (!contactId) return <div className={className}>{children}</div>;
+  // Same element either way, so turning the card off (while editing) doesn't remount what's inside.
   return (
-    <div ref={anchor} className={className} onMouseEnter={enter} onMouseLeave={leave}>
+    <div ref={anchor} className={className} onMouseEnter={contactId ? enter : undefined} onMouseLeave={contactId ? leave : undefined}>
       {children}
-      {open && <DigestCard contactId={contactId} anchor={anchor.current} onEnter={enter} onLeave={leave} />}
+      {open && contactId && <DigestCard contactId={contactId} anchor={anchor.current} onEnter={enter} onLeave={leave} />}
     </div>
   );
 }

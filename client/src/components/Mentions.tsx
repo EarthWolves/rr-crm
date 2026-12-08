@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
 import { Building2, UserPlus, UserRound, X } from 'lucide-react';
@@ -33,7 +33,7 @@ function mentionAt(text: string, caret: number) {
 
 // A text box where "@" tags a company or a person there, and "@Name (role)" adds someone new.
 export function MentionInput({
-  value, onChange, tag, onTag, placeholder, onSubmit, className,
+  value, onChange, tag, onTag, placeholder, onSubmit, className, inputRef, autoFocus,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -42,8 +42,11 @@ export function MentionInput({
   placeholder?: string;
   onSubmit?: () => void;
   className?: string;
+  inputRef?: RefObject<HTMLInputElement | null>;
+  autoFocus?: boolean;
 }) {
-  const ref = useRef<HTMLInputElement>(null);
+  const inner = useRef<HTMLInputElement>(null);
+  const ref = inputRef ?? inner;
   const [caret, setCaret] = useState(0);
   const [focused, setFocused] = useState(false);
   const [active, setActive] = useState(0);
@@ -113,6 +116,7 @@ export function MentionInput({
     <div className={clsx('relative', className)}>
       <input
         ref={ref}
+        autoFocus={autoFocus}
         className="input w-full"
         placeholder={placeholder}
         value={value}

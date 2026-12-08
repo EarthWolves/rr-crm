@@ -34,21 +34,26 @@ Custom CRM made by Rohan Raval.
   everyone's). Type `@` to tag a company, then `@` again to tag a person or role there; `@Carlos (estimator)`
   adds someone new to that company. To-dos are grouped Overdue / Today / Upcoming / No date. Hover a to-do
   to see a small timeline of that company's latest notes, calls and meetings; it stays open while you hover.
-  Scheduling a follow-up while logging a call still creates a to-do.
+  Click a to-do's title to edit it (and its `@` tag) in place, or its time to change or clear it. Quick action
+  chips (Call back, Email, Call back a person, Send demo) set the to-do's type and fill in the title from the
+  tag, like "Call back Carlos"; the type's icon on each row changes it. Scheduling a follow-up while logging a
+  call still creates a to-do.
 - **Quick search.** A search box at the top of Home (press `/`) finds companies by name, website, city or
   phone, and saved people by name or role ("estimator"). Picking one opens the company.
 - **People.** Each company keeps a list of people with their role, phone and email. The lead's own contact
   person shows there too and is saved the first time you tag them.
 - **Meetings.** Book a meeting with a company (and the person you're meeting) from Home, the company page or
   the Meetings calendar. Each meeting holds its notes: paste or dictate Wispr Flow or other meeting notes into
-  it and they also land on the company's timeline. Mark meetings held, cancelled or no-show.
+  it and they also land on the company's timeline. Mark meetings held, cancelled or no-show. Logging a call as
+  Meeting booked asks for the time, length, who and where, and puts the meeting straight onto Upcoming
+  meetings, linked to that call (logging the same time twice doesn't add a second meeting).
 - **Contacts table.** Search, filters (owner, pipeline, stage, state, last outcome, never called, follow-up
   due, tag), sorting, bulk assign / add to pipeline / tag / delete, and CSV export.
 - **Custom fields.** Add text, number, dropdown, date, checkbox, URL, phone and email attributes.
 - **Team collaboration.** Invite friends with an invite code. Everyone shares the same workspace, and changes
   show up live on other people's screens (server-sent events).
 - **Dashboard.** Calls, conversations, connect rate, meetings booked, a calls-per-day chart, outcome
-  breakdown, team leaderboard, follow-ups due and a team activity feed.
+  breakdown, team leaderboard and a team activity feed. Follow-ups live on the to-do list.
 
 ## Tech
 
@@ -94,7 +99,9 @@ Tools: `find_leads`, `get_lead`, `list_pipelines`, `create_lead`, `log_call`, `a
 `list_calls` answers questions like "my last 20 calls" or "every call Jo made on Dec 5": filter by who made
 them, a day or a date range (Pacific time unless you give another time zone), lead or outcome. It counts only
 calls that were logged, and lists cards that were dragged to a new column without a logged call separately.
-`add_todo` tags a company and a person (`@` in the app), `book_meeting` and `list_meetings` work the
+`add_todo` tags a company and a person (`@` in the app) and takes a `type` (call_back, email,
+call_back_person, send_demo); `update_todo` changes the title, time, type or tag. `log_call` with `meeting_at`
+books the meeting from the call. `book_meeting` and `list_meetings` work the
 calendar, and `add_meeting_notes` saves Wispr Flow or other notes onto a meeting. `create_lead` skips
 companies that already exist (same name, phone or website). `move_lead` works on the funnel too; with no
 pipeline named it uses the one that has the column you asked for.

@@ -1,28 +1,61 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { CheckSquare } from 'lucide-react';
 import { api, type Task } from '../api';
 import { useUsers } from '../hooks';
-import { fromLocalInput, isOverdue, quickDate, toLocalInput } from '../lib';
+import { fromLocalInput, isOverdue, kindTitle, quickDate, toLocalInput, type TaskKind } from '../lib';
 import { Button } from './ui';
 import { MentionInput, TagChips, tagPayload, type Tag } from './Mentions';
 import { TaskRow } from '../pages/Tasks';
+import { KindChips } from './TaskKind';
 
 // New to-do: type "@" to tag a company, then "@" again for a person or role there.
+// A quick action (call back, email, ...) fills in the title from the tag and can be edited after.
 export function TodoComposer({ assigneeId, defaultTag, compact }: { assigneeId?: string; defaultTag?: Tag | null; compact?: boolean }) {
   const [title, setTitle] = useState('');
   const [tag, setTag] = useState<Tag | null>(defaultTag ?? null);
   const [due, setDue] = useState('');
+  const [kind, setKind] = useState<TaskKind | null>(null);
+  const auto = useRef(''); // the last title a quick action filled in
+  const inputRef = useRef<HTMLInputElement>(null);
   const add = useMutation({
-    mutationFn: () => api.post('/tasks', { title: title.trim(), dueAt: fromLocalInput(due), assigneeId, ...tagPayload(tag) }),
-    onSuccess: () => { setTitle(''); setDue(''); setTag(defaultTag ?? null); },
+    mutationFn: () => api.post('/tasks', { title: title.trim(), kind, dueAt: fromLocalInput(due), assigneeId, ...tagPayload(tag) }),
+    onSuccess: () => { setTitle(''); setDue(''); setKind(null); auto.current = ''; setTag(defaultTag ?? null); },
   });
-  const submit = () => { if (title.trim() && !add.isPending) add.mutate(); };
+  const ready = !!title.trim() && !/@\s*$/.test(title);
+  const submit = () => { if (ready && !add.isPending) add.mutate(); };
+
+  const pickKind = (k: TaskKind | null) => {
+    setKind(k);
+    const untouched = !title.trim() || title === auto.current;
+    if (!untouched) return;
+    const next = k ? kindTitle(k, tag) : '';
+    setTitle(next);
+    auto.current = next;
+    // "Call back @": open the person picker right away.
+    if (next.endsWith('@')) {
+      requestAnimationFrame(() => {
+        const el = inputRef.current;
+        if (!el) return;
+        el.setSelectionRange(next.length, next.length);
+        el.focus();
+      });
+    }
+  };
+  // Retagging keeps an untouched quick-action title in step: "Call back Century Painting" -> "Call back Carlos".
+  useEffect(() => {
+    if (!kind || title !== auto.current) return;
+    const next = kindTitle(kind, tag);
+    if (next !== title && !next.endsWith('@')) { setTitle(next); auto.current = next; }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tag]);
+
   return (
     <form className="space-y-1.5" onSubmit={(e) => { e.preventDefault(); submit(); }}>
       <div className="flex flex-wrap gap-2">
         <MentionInput
+          inputRef={inputRef}
           className="min-w-48 flex-1"
           value={title}
           onChange={setTitle}
@@ -32,8 +65,9 @@ export function TodoComposer({ assigneeId, defaultTag, compact }: { assigneeId?:
           placeholder={defaultTag ? `To-do… type @ to tag someone at ${defaultTag.contactName}` : 'To-do… type @ to tag a company or person'}
         />
         <input type="datetime-local" className="input w-auto" value={due} onChange={(e) => setDue(e.target.value)} title="Due" />
-        <Button variant="primary" type="submit" disabled={!title.trim()} loading={add.isPending}>Add</Button>
+        <Button variant="primary" type="submit" disabled={!ready} loading={add.isPending}>Add</Button>
       </div>
+      <KindChips value={kind} onPick={pickKind} />
       <div className="flex flex-wrap items-center gap-2">
         <TagChips tag={tag} onTag={(t) => setTag(t ?? defaultTag ?? null)} />
         {!compact && (

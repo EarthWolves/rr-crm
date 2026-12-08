@@ -1,10 +1,84 @@
 import { useEffect, useState } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { api, type EntryRef } from '../api';
+import { CalendarCheck } from 'lucide-react';
+import { api, type EntryRef, type SearchResult } from '../api';
 import { usePipelines } from '../hooks';
-import { OUTCOMES, fromLocalInput, quickDate, toLocalInput } from '../lib';
+import { OUTCOMES, fmtDateTime, fromLocalInput, parsePersonText, personLabel, quickDate, toLocalInput } from '../lib';
 import { Button, Modal, toast } from './ui';
+
+type MeetingDraft = { book: boolean; startsAt: string; minutes: number; who: string; newWho: string; location: string };
+const NO_MEETING: MeetingDraft = { book: true, startsAt: '', minutes: 30, who: '', newWho: '', location: '' };
+
+// Shown when the outcome is "Meeting booked": the meeting goes straight onto Upcoming meetings.
+function MeetingFields({ contactId, value, onChange }: { contactId: string; value: MeetingDraft; onChange: (m: MeetingDraft) => void }) {
+  const people = useQuery({
+    queryKey: ['search', '', contactId],
+    queryFn: () => api.get<SearchResult>(`/search?q=&contactId=${contactId}`),
+  });
+  const set = (patch: Partial<MeetingDraft>) => onChange({ ...value, ...patch });
+  const list = people.data?.people || [];
+  return (
+    <div className="rounded-lg border border-emerald-200 bg-emerald-50/50 p-3">
+      <label className="flex items-center gap-2 text-sm font-medium text-emerald-900">
+        <input type="checkbox" className="size-4" checked={value.book} onChange={(e) => set({ book: e.target.checked })} />
+        <CalendarCheck className="size-4" /> Put the meeting on the calendar
+      </label>
+      {value.book && (
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <div>
+            <div className="label">When</div>
+            <input type="datetime-local" className={clsx('input', !value.startsAt && 'ring-1 ring-amber-300')} value={value.startsAt} onChange={(e) => set({ startsAt: e.target.value })} />
+          </div>
+          <div>
+            <div className="label">Length</div>
+            <select className="input" value={value.minutes} onChange={(e) => set({ minutes: Number(e.target.value) })}>
+              {[15, 30, 45, 60, 90].map((m) => <option key={m} value={m}>{m} min</option>)}
+            </select>
+          </div>
+          <div>
+            <div className="label">With</div>
+            <select className="input" value={value.who} onChange={(e) => set({ who: e.target.value })}>
+              <option value="">Nobody in particular</option>
+              {list.map((p, i) => (
+                <option key={p.id ?? `main${i}`} value={p.id ?? `main:${i}`}>{personLabel(p)}{!p.id ? ' (main contact)' : ''}</option>
+              ))}
+              <option value="new">Someone new…</option>
+            </select>
+            {value.who === 'new' && (
+              <input className="input mt-1.5" placeholder="Name (role), like Daniel (owner)" value={value.newWho} onChange={(e) => set({ newWho: e.target.value })} />
+            )}
+          </div>
+          <div>
+            <div className="label">Where</div>
+            <input className="input" placeholder="Zoom, Google Meet, phone, their office…" value={value.location} onChange={(e) => set({ location: e.target.value })} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// The "meeting" part of the call body, or undefined.
+function meetingBody(m: MeetingDraft, people: SearchResult['people']) {
+  if (!m.book || !m.startsAt) return undefined;
+  let personId: string | null = null;
+  let newPerson: { name: string | null; role: string | null } | null = null;
+  if (m.who === 'new') {
+    const parsed = parsePersonText(m.newWho);
+    if (parsed.name || parsed.role) newPerson = parsed;
+  } else if (m.who.startsWith('main:')) {
+    const p = people[Number(m.who.slice(5))];
+    if (p && (p.name || p.role)) newPerson = { name: p.name, role: p.role };
+  } else if (m.who) personId = m.who;
+  return {
+    startsAt: fromLocalInput(m.startsAt),
+    durationMin: m.minutes,
+    location: m.location.trim() || null,
+    personId,
+    newPerson,
+  };
+}
 
 type Props = {
   contactId: string;
@@ -35,6 +109,7 @@ export function CallForm({ contactId, entries, preferredPipelineId, onDone, subm
   const [stageId, setStageId] = useState('');
   const [stageTouched, setStageTouched] = useState(false);
   const [followUp, setFollowUp] = useState<string | null>(null);
+  const [meeting, setMeeting] = useState<MeetingDraft>(NO_MEETING);
 
   useEffect(() => {
     const preferred = entries.find((e) => e.pipeline_id === preferredPipelineId) || entries[0];
@@ -43,6 +118,7 @@ export function CallForm({ contactId, entries, preferredPipelineId, onDone, subm
     setOutcome('');
     setNotes('');
     setFollowUp(null);
+    setMeeting(NO_MEETING);
     setStageTouched(false);
     // Only reset when the contact or its pipeline memberships change, not on every refetch.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -72,17 +148,24 @@ export function CallForm({ contactId, entries, preferredPipelineId, onDone, subm
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  const booking = outcome === 'meeting_booked' && meeting.book;
+  const needsTime = booking && !meeting.startsAt;
   const save = useMutation({
-    mutationFn: () =>
-      api.post(`/contacts/${contactId}/calls`, {
+    mutationFn: async () => {
+      const people = booking ? (await api.get<SearchResult>(`/search?q=&contactId=${contactId}`)).people : [];
+      return api.post<{ meeting: { id: string; existing: boolean } | null }>(`/contacts/${contactId}/calls`, {
         outcome,
         notes: notes.trim() || undefined,
         entryId: entry && stageId && stageId !== entry.stage_id ? entry.id : undefined,
         stageId: entry && stageId && stageId !== entry.stage_id ? stageId : undefined,
         followUpAt: followUp ?? undefined,
-      }),
-    onSuccess: () => {
-      toast('Call logged');
+        meeting: outcome === 'meeting_booked' ? meetingBody(meeting, people) : undefined,
+      });
+    },
+    onSuccess: (r) => {
+      toast(r.meeting
+        ? r.meeting.existing ? 'Call logged · that meeting was already on the calendar' : `Call logged · meeting added for ${fmtDateTime(fromLocalInput(meeting.startsAt))}`
+        : 'Call logged');
       onDone?.(outcome);
     },
   });
@@ -118,10 +201,11 @@ export function CallForm({ contactId, entries, preferredPipelineId, onDone, subm
           autoFocus={autoFocus}
           onChange={(e) => setNotes(e.target.value)}
           onKeyDown={(e) => {
-            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && outcome) save.mutate();
+            if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && outcome && !needsTime) save.mutate();
           }}
         />
       </div>
+      {outcome === 'meeting_booked' && <MeetingFields contactId={contactId} value={meeting} onChange={setMeeting} />}
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <div className="label">Move stage</div>
@@ -194,8 +278,10 @@ export function CallForm({ contactId, entries, preferredPipelineId, onDone, subm
         </div>
       </div>
       <div className="flex items-center justify-end gap-2">
-        <span className="mr-auto hidden text-xs text-gray-400 sm:inline">Press 1–8 to pick an outcome · ⌘/Ctrl+Enter to save</span>
-        <Button variant="primary" disabled={!outcome} loading={save.isPending} onClick={() => save.mutate()}>
+        {needsTime
+          ? <span className="mr-auto text-xs text-amber-700">Pick the meeting time, or untick the calendar box.</span>
+          : <span className="mr-auto hidden text-xs text-gray-400 sm:inline">Press 1–8 to pick an outcome · ⌘/Ctrl+Enter to save</span>}
+        <Button variant="primary" disabled={!outcome || needsTime} loading={save.isPending} onClick={() => save.mutate()}>
           {submitLabel}
         </Button>
       </div>

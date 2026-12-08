@@ -264,3 +264,58 @@ test('mcp: to-dos, people, meetings and calls by person and Pacific date', { ski
   assert.ok(r.calls.some((c) => c.lead === 'ACI Coatings' && c.moved_to === 'Connected'));
   assert.equal((await run('list_calls', { made_by: 'Ro', date: today, include_board_moves: false })).data.board_moves_without_a_logged_call, undefined);
 });
+
+test('to-do action types and edits; a call logged as Meeting booked books the meeting', { skip }, async () => {
+  const ro = {};
+  await call(ro, 'POST', '/auth/login', { email: 'ro@x.com', password: 'password1' });
+  const century = (await db.query("SELECT id, next_follow_up_at, call_count FROM contacts WHERE name = 'Century Painting'")).rows[0];
+
+  // Quick action types, set on create and changed later; edits to title and time save right away.
+  let r = await call(ro, 'POST', '/tasks', { title: 'Call back Carlos', kind: 'call_back_person', contactId: century.id, newPerson: { name: 'Carlos Ruiz', role: 'Estimator' } });
+  assert.equal(r.status, 201);
+  assert.deepEqual([r.body.task.kind, r.body.task.person_name], ['call_back_person', 'Carlos Ruiz']);
+  const tid = r.body.task.id;
+  r = await call(ro, 'PATCH', `/tasks/${tid}`, { title: 'Send Carlos the demo', kind: 'send_demo', dueAt: '2026-12-09T10:30:00-08:00' });
+  assert.deepEqual([r.body.task.title, r.body.task.kind, new Date(r.body.task.due_at).toISOString()], ['Send Carlos the demo', 'send_demo', '2026-12-09T18:30:00.000Z']);
+  assert.equal(r.body.task.person_name, 'Carlos Ruiz');
+  r = await call(ro, 'PATCH', `/tasks/${tid}`, { dueAt: null, kind: null });
+  assert.deepEqual([r.body.task.due_at, r.body.task.kind], [null, null]);
+  assert.equal((await call(ro, 'PATCH', `/tasks/${tid}`, { kind: 'fax' })).status, 400);
+  assert.equal((await call(ro, 'POST', '/tasks', { title: 'Email pricing', kind: 'email' })).body.task.kind, 'email');
+
+  // Logging "Meeting booked" with a time puts the meeting on the calendar, linked to the call.
+  r = await call(ro, 'POST', `/contacts/${century.id}/calls`, {
+    outcome: 'meeting_booked', notes: 'Demo for the estimating team',
+    meeting: { startsAt: '2026-12-10T13:00:00-08:00', durationMin: 45, location: 'Zoom', newPerson: { name: 'Carlos Ruiz', role: 'Estimator' } },
+  });
+  assert.equal(r.status, 201);
+  assert.equal(r.body.meeting.existing, false);
+  const m = (await call(ro, 'GET', `/meetings/${r.body.meeting.id}`)).body.meeting;
+  assert.deepEqual([m.call_id, m.person_name, m.title, m.location, m.status], [r.body.call.id, 'Carlos Ruiz', 'Meeting with Century Painting', 'Zoom', 'scheduled']);
+  assert.equal(new Date(m.ends_at) - new Date(m.starts_at), 45 * 60000);
+  // It reused the saved person instead of adding a second Carlos.
+  assert.equal((await db.query('SELECT count(*)::int AS n FROM people WHERE contact_id = $1 AND name = $2', [century.id, 'Carlos Ruiz'])).rows[0].n, 1);
+  // The lead's follow-up date is left alone, and no follow-up task is made.
+  const after = (await db.query('SELECT next_follow_up_at, call_count FROM contacts WHERE id = $1', [century.id])).rows[0];
+  assert.deepEqual([after.next_follow_up_at, after.call_count], [century.next_follow_up_at, century.call_count + 1]);
+
+  // Logging the same booking again links to the meeting already there.
+  r = await call(ro, 'POST', `/contacts/${century.id}/calls`, { outcome: 'meeting_booked', meeting: { startsAt: '2026-12-10T21:00:00Z' } });
+  assert.equal(r.body.meeting.existing, true);
+  assert.equal((await db.query("SELECT count(*)::int AS n FROM meetings WHERE contact_id = $1 AND starts_at = '2026-12-10T21:00:00Z'", [century.id])).rows[0].n, 1);
+  // A call with no meeting time books nothing.
+  r = await call(ro, 'POST', `/contacts/${century.id}/calls`, { outcome: 'meeting_booked' });
+  assert.equal(r.body.meeting, null);
+  assert.equal((await call(ro, 'POST', `/contacts/${century.id}/calls`, { outcome: 'meeting_booked', meeting: { startsAt: 'next tuesday' } })).status, 400);
+
+  // The same from Claude.
+  const run = await mcp();
+  const mc = await run('log_call', { lead_id: century.id, outcome: 'meeting_booked', notes: 'Follow-up demo booked', meeting_at: '2026-12-15T09:00:00-08:00', meeting_person_name: 'Carlos Ruiz' });
+  assert.equal(mc.error, null);
+  assert.equal(mc.data.meeting_already_on_calendar, false);
+  const dec15 = (await run('list_meetings', { from_date: '2026-12-15', to_date: '2026-12-15' })).data;
+  assert.deepEqual([dec15.count, dec15.meetings[0].person_name], [1, 'Carlos Ruiz']);
+  const t = await run('add_todo', { title: 'Call back the owner', type: 'call_back' });
+  assert.equal(t.data.todo.kind, 'call_back');
+  assert.equal((await run('update_todo', { task_id: t.data.todo.id, type: 'email' })).data.todo.kind, 'email');
+});

@@ -106,6 +106,7 @@ export type Task = {
   person_id?: string | null;
   person_name?: string | null;
   person_role?: string | null;
+  kind?: string | null;
 };
 
 export type Person = {

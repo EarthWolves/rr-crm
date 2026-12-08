@@ -119,53 +119,37 @@ export default function Dashboard() {
           </div>
         </div>
 
-        <div className="grid gap-4 lg:grid-cols-2">
-          <div className="card overflow-hidden">
-            <h3 className="border-b border-gray-100 px-4 py-2.5 text-sm font-semibold">Leaderboard</h3>
-            <table className="w-full text-sm">
-              <thead><tr className="text-xs text-gray-500"><th className="px-4 py-1.5 text-left font-medium">Teammate</th><th className="px-2 text-right font-medium">Calls</th><th className="px-2 text-right font-medium">Convos</th><th className="px-4 text-right font-medium">Meetings</th></tr></thead>
-              <tbody>
-                {d.byUser.map((u, i) => (
-                  <tr key={u.id} className="border-t border-gray-50">
-                    <td className="px-4 py-1.5"><span className="inline-flex items-center gap-2"><span className="w-3 text-xs text-gray-400">{i + 1}</span><Avatar user={u} size={20} />{u.name}</span></td>
-                    <td className="px-2 text-right tabular-nums">{u.calls}</td>
-                    <td className="px-2 text-right tabular-nums">{u.connects}</td>
-                    <td className="px-4 text-right font-medium tabular-nums">{u.meetings}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="card overflow-hidden">
-            <div className="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
-              <h3 className="text-sm font-semibold">Follow-ups due</h3>
-              <Link to="/dialer?due=1&owner=any" className="text-xs text-indigo-600 hover:underline">Call them</Link>
-            </div>
-            <div className="max-h-72 divide-y divide-gray-50 overflow-y-auto">
-              {d.followUps.map((f) => (
-                <Link key={f.id} to={`/contacts/${f.id}`} className="flex items-center justify-between px-4 py-2 text-sm hover:bg-gray-50">
-                  <span className="truncate">{f.name}</span>
-                  <span className={new Date(f.next_follow_up_at) < new Date() ? 'text-xs font-medium text-red-600' : 'text-xs text-gray-500'}>{timeAgo(f.next_follow_up_at)}</span>
-                </Link>
-              ))}
-              {!d.followUps.length && <div className="px-4 py-6 text-center text-sm text-gray-400">You're all caught up.</div>}
-            </div>
-          </div>
-        </div>
-
         <div className="grid gap-4 lg:grid-cols-3">
-          <div className="card p-4">
-            <h3 className="mb-3 text-sm font-semibold">Pipelines</h3>
-            <div className="space-y-3">
-              {pipelines.map((p) => (
-                <Link key={p.id} to={`/pipelines/${p.id}`} className="block rounded-lg p-1 hover:bg-gray-50">
-                  <div className="flex justify-between text-sm"><span className="inline-flex items-center gap-1.5 font-medium"><Columns3 className="size-3.5 text-gray-400" />{p.name}</span><span className="text-gray-500">{p.entry_count}</span></div>
-                  <div className="mt-1.5 flex h-2 overflow-hidden rounded-full bg-gray-100">
-                    {p.stages.map((s) => <div key={s.id} title={`${s.name}: ${s.count}`} style={{ width: `${(s.count / Math.max(1, p.entry_count)) * 100}%`, background: s.color }} />)}
-                  </div>
-                </Link>
-              ))}
-              {!pipelines.length && <Link to="/pipelines?new=1" className="text-sm text-indigo-600">Create a pipeline</Link>}
+          <div className="space-y-4">
+            <div className="card overflow-hidden">
+              <h3 className="border-b border-gray-100 px-4 py-2.5 text-sm font-semibold">Leaderboard</h3>
+              <table className="w-full text-sm">
+                <thead><tr className="text-xs text-gray-500"><th className="px-4 py-1.5 text-left font-medium">Teammate</th><th className="px-2 text-right font-medium">Calls</th><th className="px-2 text-right font-medium">Convos</th><th className="px-4 text-right font-medium">Meetings</th></tr></thead>
+                <tbody>
+                  {d.byUser.map((u, i) => (
+                    <tr key={u.id} className="border-t border-gray-50">
+                      <td className="px-4 py-1.5"><span className="inline-flex items-center gap-2"><span className="w-3 text-xs text-gray-400">{i + 1}</span><Avatar user={u} size={20} />{u.name}</span></td>
+                      <td className="px-2 text-right tabular-nums">{u.calls}</td>
+                      <td className="px-2 text-right tabular-nums">{u.connects}</td>
+                      <td className="px-4 text-right font-medium tabular-nums">{u.meetings}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="card p-4">
+              <h3 className="mb-3 text-sm font-semibold">Pipelines</h3>
+              <div className="space-y-3">
+                {pipelines.map((p) => (
+                  <Link key={p.id} to={`/pipelines/${p.id}`} className="block rounded-lg p-1 hover:bg-gray-50">
+                    <div className="flex justify-between text-sm"><span className="inline-flex items-center gap-1.5 font-medium"><Columns3 className="size-3.5 text-gray-400" />{p.name}</span><span className="text-gray-500">{p.entry_count}</span></div>
+                    <div className="mt-1.5 flex h-2 overflow-hidden rounded-full bg-gray-100">
+                      {p.stages.map((s) => <div key={s.id} title={`${s.name}: ${s.count}`} style={{ width: `${(s.count / Math.max(1, p.entry_count)) * 100}%`, background: s.color }} />)}
+                    </div>
+                  </Link>
+                ))}
+                {!pipelines.length && <Link to="/pipelines?new=1" className="text-sm text-indigo-600">Create a pipeline</Link>}
+              </div>
             </div>
           </div>
           <div className="card overflow-hidden lg:col-span-2">

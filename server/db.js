@@ -310,6 +310,11 @@ const migrations = [
   CREATE INDEX notes_meeting_idx ON notes(meeting_id);
   CREATE INDEX calls_user_idx ON calls(user_id, called_at DESC);
   `,
+  // 7: a quick action type on to-dos (call back, email, ...) and the call a meeting was booked on.
+  `
+  ALTER TABLE tasks ADD COLUMN kind text;
+  ALTER TABLE meetings ADD COLUMN call_id uuid REFERENCES calls(id) ON DELETE SET NULL;
+  `,
 ];
 
 export async function migrate() {
