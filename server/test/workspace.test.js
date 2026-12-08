@@ -334,3 +334,28 @@ test('deleting a tagged name from a to-do drops just that tag', { skip }, async 
   // The person saved at the company stays saved.
   assert.equal((await db.query("SELECT count(*)::int AS n FROM people WHERE contact_id = $1 AND name = 'Daniel'", [express.id])).rows[0].n, 1);
 });
+
+test('undo: the inverse patches and restore bodies put a to-do back exactly', { skip }, async () => {
+  const { inversePatch, restoreBody } = await import('../../client/src/lib.ts');
+  const ro = {};
+  await call(ro, 'POST', '/auth/login', { email: 'ro@x.com', password: 'password1' });
+  const aci = (await db.query("SELECT id FROM contacts WHERE name = 'ACI Coatings'")).rows[0];
+  let r = await call(ro, 'POST', '/tasks', { title: 'Send demo to Clayton at ACI Coatings', kind: 'send_demo', dueAt: '2026-12-09T21:00:00Z', contactId: aci.id, newPerson: { name: 'Clayton', role: 'Founder' } });
+  const original = r.body.task;
+  const pick = (t) => ({ title: t.title, kind: t.kind, due: t.due_at && new Date(t.due_at).toISOString(), done: t.done, contact: t.contact_id, person: t.person_id, assignee: t.assignee_id });
+
+  // Each kind of change, then its undo.
+  for (const patch of [{ title: 'Email Clayton' }, { dueAt: null }, { kind: 'email' }, { done: true }, { title: 'Send demo', contactId: null, personId: null }]) {
+    const before = (await call(ro, 'GET', '/tasks?assignee=all&status=')).body.tasks.find((t) => t.id === original.id);
+    await call(ro, 'PATCH', `/tasks/${original.id}`, patch);
+    r = await call(ro, 'PATCH', `/tasks/${original.id}`, inversePatch(before, patch));
+    assert.equal(r.status, 200);
+    assert.deepEqual(pick(r.body.task), pick(original), JSON.stringify(patch));
+  }
+
+  // Delete, then undo it: it comes back with the same text, time, type, tag and owner.
+  assert.equal((await call(ro, 'DELETE', `/tasks/${original.id}`)).status, 200);
+  r = await call(ro, 'POST', '/tasks', restoreBody(original));
+  assert.equal(r.status, 201);
+  assert.deepEqual(pick(r.body.task), pick(original));
+});

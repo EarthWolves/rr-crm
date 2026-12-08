@@ -191,3 +191,40 @@ export const removedFromTitle = (before: string, after: string, name: string | n
 // "2026-12-09T14:30" <-> ["2026-12-09", "14:30"], for separate date and time boxes.
 export const splitLocal = (v: string): [string, string] => (v ? [v.slice(0, 10), v.slice(11, 16)] : ['', '']);
 export const joinLocal = (date: string, time: string) => (date ? `${date}T${time || '09:00'}` : '');
+
+type UndoTask = {
+  title: string; due_at: string | null; kind?: string | null; done: boolean;
+  contact_id: string | null; person_id?: string | null; assignee_id: string | null;
+};
+
+// The patch that puts a to-do back the way it was before `patch` was applied to it.
+export function inversePatch(task: UndoTask, patch: Record<string, unknown>) {
+  const back: Record<string, unknown> = {};
+  if ('title' in patch) back.title = task.title;
+  if ('dueAt' in patch) back.dueAt = task.due_at;
+  if ('kind' in patch) back.kind = task.kind ?? null;
+  if ('done' in patch) back.done = task.done;
+  if ('assigneeId' in patch) back.assigneeId = task.assignee_id;
+  if ('contactId' in patch || 'personId' in patch || 'newPerson' in patch) {
+    back.contactId = task.contact_id;
+    back.personId = task.person_id ?? null;
+  }
+  return back;
+}
+
+// The body that adds a deleted to-do back.
+export const restoreBody = (task: UndoTask) => ({
+  title: task.title, dueAt: task.due_at, kind: task.kind ?? null, done: task.done,
+  assigneeId: task.assignee_id, contactId: task.contact_id, personId: task.person_id ?? null,
+});
+
+// What an undo puts back, for the toast: "Undid the time change".
+export function undoLabel(patch: Record<string, unknown>) {
+  if ('title' in patch && ('contactId' in patch || 'personId' in patch)) return 'the edit';
+  if ('title' in patch) return 'the text change';
+  if ('dueAt' in patch) return 'the time change';
+  if ('kind' in patch) return 'the type change';
+  if ('done' in patch) return patch.done ? 'the check-off' : 'the un-check';
+  if ('contactId' in patch || 'personId' in patch) return 'the tag change';
+  return 'the change';
+}
