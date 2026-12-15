@@ -23,10 +23,17 @@ type Dash = {
 
 const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+// Home opens on everything since Nov 1, 2026 (today counts as one day, like the server's range).
+function daysSinceNov1() {
+  const now = new Date();
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.min(365, Math.max(1, Math.round((today - Date.UTC(2026, 10, 1)) / 86400000) + 1));
+}
+
 export default function Dashboard() {
   const { data: me } = useMe();
   const { pipelines } = usePipelines();
-  const [days, setDays] = useState(30);
+  const [days, setDays] = useState(daysSinceNov1);
   const q = useQuery({ queryKey: ['dashboard', days], queryFn: () => api.get<Dash>(`/dashboard?days=${days}&tz=${encodeURIComponent(tz)}`) });
   const feed = useQuery({ queryKey: ['feed'], queryFn: () => api.get<{ feed: Activity[] }>('/feed').then((r) => r.feed) });
   const d = q.data;
@@ -60,6 +67,7 @@ export default function Dashboard() {
           <option value={7}>Last 7 days</option>
           <option value={30}>Last 30 days</option>
           <option value={90}>Last 90 days</option>
+          {![1, 7, 30, 90].includes(daysSinceNov1()) && <option value={daysSinceNov1()}>Since Nov 1</option>}
         </select>
         <Link to="/dialer"><Button variant="primary" size="sm"><PhoneOutgoing className="size-3.5" /> Start calling</Button></Link>
       </PageHeader>
