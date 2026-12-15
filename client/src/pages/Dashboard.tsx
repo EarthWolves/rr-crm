@@ -26,7 +26,7 @@ const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
 export default function Dashboard() {
   const { data: me } = useMe();
   const { pipelines } = usePipelines();
-  const [days, setDays] = useState(7);
+  const [days, setDays] = useState(30);
   const q = useQuery({ queryKey: ['dashboard', days], queryFn: () => api.get<Dash>(`/dashboard?days=${days}&tz=${encodeURIComponent(tz)}`) });
   const feed = useQuery({ queryKey: ['feed'], queryFn: () => api.get<{ feed: Activity[] }>('/feed').then((r) => r.feed) });
   const d = q.data;
